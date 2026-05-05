@@ -1,978 +1,1740 @@
-import { 
-  users, 
-  categories, 
-  products, 
-  cartItems, 
-  wishlistItems, 
-  orders, 
-  banners, 
-  services,
-  addresses,
-  categoryAds,
-  type User, 
+import {
+  User,
+  Category,
+  Product,
+  CartItem,
+  WishlistItem,
+  Order,
+  Banner,
+  Service,
+  Address,
+  DeliveryHub,
+  CategoryAd,
+  SupportTicket,
+  TicketMessage,
+  VendorApplication,
+  EcomCategory,
+  EcomProduct,
+  EcomReview,
+  EcomCartItem,
+  EcomWishlistItem,
+  EcomOrder,
+  SellerProfile,
+  FoodRestaurant,
+  FoodMenuItem,
+  FoodOrder,
+  TaxiVehicleType,
+  TaxiDriver,
+  TaxiRide,
+  Hotel,
+  HotelRoom,
+  HotelBooking,
+  MovingVehicleType,
+  MovingDriver,
+  MovingBooking,
+  CityServiceCategory,
+  CityService,
+  CityServiceProvider,
+  CityServiceBooking,
   type InsertUser,
-  type Category,
   type InsertCategory,
-  type Product,
   type InsertProduct,
-  type CartItem,
   type InsertCartItem,
-  type CartItemWithProduct,
-  type WishlistItem,
   type InsertWishlistItem,
-  type WishlistItemWithProduct,
-  type Order,
   type InsertOrder,
-  type Banner,
   type InsertBanner,
-  type Service,
   type InsertService,
-  type Address,
   type InsertAddress,
-  type CategoryAd,
+  type InsertDeliveryHub,
   type InsertCategoryAd,
-  supportTickets,
-  ticketMessages,
-  type SupportTicket,
   type InsertSupportTicket,
-  type SupportTicketWithMessages,
-  type TicketMessage,
   type InsertTicketMessage,
-  vendorApplications,
-  type VendorApplication,
   type InsertVendorApplication,
-  ecomCategories,
-  ecomProducts,
-  ecomReviews,
-  sellerProfiles,
-  ecomCartItems,
-  ecomWishlistItems,
-  ecomOrders,
-  type EcomCategory,
   type InsertEcomCategory,
-  type EcomProduct,
   type InsertEcomProduct,
-  type EcomReview,
   type InsertEcomReview,
-  type EcomReviewWithUser,
-  type SellerProfile,
-  type InsertSellerProfile,
-  type EcomCartItem,
   type InsertEcomCartItem,
-  type EcomCartItemWithProduct,
-  type EcomWishlistItem,
   type InsertEcomWishlistItem,
-  type EcomWishlistItemWithProduct,
-  type EcomOrder,
   type InsertEcomOrder,
+  type InsertSellerProfile,
+  type InsertFoodRestaurant,
+  type InsertFoodMenuItem,
+  type InsertFoodOrder,
+  type InsertTaxiVehicleType,
+  type InsertTaxiDriver,
+  type InsertTaxiRide,
+  type InsertHotel,
+  type InsertHotelRoom,
+  type InsertHotelBooking,
+  type InsertMovingVehicleType,
+  type InsertMovingDriver,
+  type InsertMovingBooking,
+  type InsertCityServiceCategory,
+  type InsertCityService,
+  type InsertCityServiceProvider,
+  type InsertCityServiceBooking,
+  generateId,
 } from "@shared/schema";
-import { db } from "./db";
-import { eq, and, desc, sql, ilike, gte, lte, count, sum, avg } from "drizzle-orm";
-import session from "express-session";
-import connectPg from "connect-pg-simple";
-import { pool } from "./db";
+import { mergeUniqueSuggestions, rankSuggestedProducts } from "./product-suggestions";
 
-const PostgresSessionStore = connectPg(session);
+type CheckoutOrderItem = {
+  productId: string;
+  name: string;
+  price: number | string;
+  quantity: number;
+  unit?: string | null;
+};
 
+type CheckoutEcomOrderItem = {
+  productId: string;
+  vendorId?: string | null;
+  name: string;
+  price: number | string;
+  quantity: number;
+  selectedVariant?: string;
+  variant?: string;
+};
+
+function toPositiveNumber(value: unknown) {
+  const numericValue = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(numericValue) && numericValue > 0 ? numericValue : 0;
+}
+
+function normalizeCheckoutPaymentMethod(value: unknown): string {
+  return value === "razorpay" || value === "online" || value === "cash" || value === "card" || value === "wallet" || value === "upi"
+    ? String(value)
+    : "cod";
+}
+
+function buildProductWritePayload(product: Partial<InsertProduct>) {
+  const payload: Record<string, unknown> = {
+    ...product,
+    lastUpdated: product.lastUpdated ?? new Date(),
+  };
+
+  const basePrice = product.basePrice ?? product.originalPrice ?? product.price;
+  if (basePrice !== undefined) {
+    payload.basePrice = basePrice;
+  }
+
+  const currentStock = product.currentStock ?? product.stock;
+  if (currentStock !== undefined) {
+    payload.currentStock = currentStock;
+    payload.stock = currentStock;
+  }
+
+  if (product.demandCount !== undefined) {
+    payload.demandCount = product.demandCount;
+  }
+
+  return payload;
+}
+
+/**
+ * Storage interface defining all database operations
+ */
 export interface IStorage {
-  sessionStore: session.Store;
-  
-  // Users
-  getUser(id: string): Promise<User | undefined>;
-  getUserByUsername(username: string): Promise<User | undefined>;
-  getUserByPhone(phone: string): Promise<User | undefined>;
-  createUser(user: InsertUser): Promise<User>;
-  updateUserProfile(id: string, data: { name?: string; email?: string; phone?: string }): Promise<User | undefined>;
+  // ==================== USERS ====================
+  getUser(id: string): Promise<any | undefined>;
+  getUserByUsername(username: string): Promise<any | undefined>;
+  getUserByPhone(phone: string): Promise<any | undefined>;
+  createUser(user: InsertUser): Promise<any>;
+  updateUserProfile(
+    id: string,
+    data: { name?: string; email?: string; phone?: string }
+  ): Promise<any | undefined>;
   updateUserPassword(id: string, password: string): Promise<void>;
   updateUserLoginPin(id: string, loginPin: string): Promise<void>;
-  
-  // Categories
-  getCategories(): Promise<Category[]>;
-  getAllCategories(): Promise<Category[]>;
-  getCategory(id: string): Promise<Category | undefined>;
-  createCategory(category: InsertCategory): Promise<Category>;
-  updateCategory(id: string, category: Partial<InsertCategory>): Promise<Category | undefined>;
+
+  // ==================== CATEGORIES ====================
+  getCategories(): Promise<any[]>;
+  getAllCategories(): Promise<any[]>;
+  getCategory(id: string): Promise<any | undefined>;
+  createCategory(category: InsertCategory): Promise<any>;
+  updateCategory(
+    id: string,
+    category: Partial<InsertCategory>
+  ): Promise<any | undefined>;
   deleteCategory(id: string): Promise<void>;
-  
-  // Products
-  getProducts(): Promise<Product[]>;
-  getAllProducts(): Promise<Product[]>;
-  getProduct(id: string): Promise<Product | undefined>;
-  getProductsByCategory(categoryId: string): Promise<Product[]>;
-  createProduct(product: InsertProduct): Promise<Product>;
-  updateProduct(id: string, product: Partial<InsertProduct>): Promise<Product | undefined>;
+
+  // ==================== PRODUCTS ====================
+  getProducts(): Promise<any[]>;
+  getAllProducts(): Promise<any[]>;
+  getProduct(id: string): Promise<any | undefined>;
+  getProductsByCategory(categoryId: string): Promise<any[]>;
+  getProductSuggestions(id: string, limit?: number): Promise<any[]>;
+  createProduct(product: InsertProduct): Promise<any>;
+  updateProduct(
+    id: string,
+    product: Partial<InsertProduct>
+  ): Promise<any | undefined>;
+  incrementProductDemand(id: string, amount?: number): Promise<any | undefined>;
   deleteProduct(id: string): Promise<void>;
-  
-  // Cart
-  getCartItems(userId: string): Promise<CartItemWithProduct[]>;
-  addToCart(item: InsertCartItem): Promise<CartItem>;
-  updateCartItem(id: string, quantity: number): Promise<CartItem | undefined>;
-  updateCartItemForUser(id: string, userId: string, quantity: number): Promise<CartItem | undefined>;
+
+  // ==================== CART ====================
+  getCartItems(userId: string): Promise<any[]>;
+  addToCart(item: InsertCartItem): Promise<any>;
+  updateCartItem(id: string, quantity: number): Promise<any | undefined>;
+  updateCartItemForUser(
+    id: string,
+    userId: string,
+    quantity: number
+  ): Promise<any | undefined>;
   removeFromCart(id: string): Promise<void>;
   removeFromCartForUser(id: string, userId: string): Promise<void>;
   clearCart(userId: string): Promise<void>;
-  
-  // Wishlist
-  getWishlistItems(userId: string): Promise<WishlistItemWithProduct[]>;
-  addToWishlist(item: InsertWishlistItem): Promise<WishlistItem>;
+
+  // ==================== WISHLIST ====================
+  getWishlistItems(userId: string): Promise<any[]>;
+  addToWishlist(item: InsertWishlistItem): Promise<any>;
   removeFromWishlist(userId: string, productId: string): Promise<void>;
-  
-  // Orders
-  getOrders(userId: string): Promise<Order[]>;
-  getAllOrders(): Promise<Order[]>;
-  getOrder(id: string): Promise<Order | undefined>;
-  getOrderWithCustomer(id: string): Promise<(Order & { customerName?: string; customerEmail?: string; customerPhone?: string; customerUsername?: string }) | undefined>;
-  createOrder(order: InsertOrder): Promise<Order>;
-  updateOrderStatus(id: string, status: string): Promise<Order | undefined>;
-  
-  // Banners
-  getBanners(): Promise<Banner[]>;
-  createBanner(banner: InsertBanner): Promise<Banner>;
-  updateBanner(id: string, banner: Partial<InsertBanner>): Promise<Banner | undefined>;
+
+  // ==================== ORDERS ====================
+  getOrders(userId: string): Promise<any[]>;
+  getAllOrders(): Promise<any[]>;
+  getOrder(id: string): Promise<any | undefined>;
+  getOrderWithCustomer(id: string): Promise<any | undefined>;
+  createOrder(order: InsertOrder): Promise<any>;
+  updateOrderStatus(id: string, status: string): Promise<any | undefined>;
+
+  // ==================== BANNERS ====================
+  getBanners(): Promise<any[]>;
+  createBanner(banner: InsertBanner): Promise<any>;
+  updateBanner(
+    id: string,
+    banner: Partial<InsertBanner>
+  ): Promise<any | undefined>;
   deleteBanner(id: string): Promise<void>;
-  
-  // Services
-  getServices(): Promise<Service[]>;
-  updateService(id: string, service: Partial<InsertService>): Promise<Service | undefined>;
+
+  // ==================== SERVICES ====================
+  getServices(): Promise<any[]>;
+  updateService(
+    id: string,
+    service: Partial<InsertService>
+  ): Promise<any | undefined>;
   initializeServices(): Promise<void>;
-  
-  // Addresses
-  getAddresses(userId: string): Promise<Address[]>;
-  getAddress(id: string, userId: string): Promise<Address | undefined>;
-  createAddress(address: InsertAddress): Promise<Address>;
-  updateAddress(id: string, userId: string, address: Partial<InsertAddress>): Promise<Address | undefined>;
+
+  // ==================== ADDRESSES ====================
+  getAddresses(userId: string): Promise<any[]>;
+  getAddress(id: string, userId: string): Promise<any | undefined>;
+  createAddress(address: InsertAddress): Promise<any>;
+  updateAddress(
+    id: string,
+    userId: string,
+    address: Partial<InsertAddress>
+  ): Promise<any | undefined>;
   deleteAddress(id: string, userId: string): Promise<void>;
-  setDefaultAddress(id: string, userId: string): Promise<Address | undefined>;
-  
-  // Category Ads
-  getCategoryAds(categoryId?: string): Promise<CategoryAd[]>;
-  getAllCategoryAds(): Promise<CategoryAd[]>;
-  createCategoryAd(ad: InsertCategoryAd): Promise<CategoryAd>;
-  updateCategoryAd(id: string, ad: Partial<InsertCategoryAd>): Promise<CategoryAd | undefined>;
+  setDefaultAddress(id: string, userId: string): Promise<any | undefined>;
+
+  // ==================== DELIVERY HUBS ====================
+  getDeliveryHubs(): Promise<any[]>;
+  getDeliveryHub(id: string): Promise<any | undefined>;
+  getDeliveryHubByPincode(pincode: string): Promise<any | undefined>;
+  createDeliveryHub(hub: InsertDeliveryHub & { _id: string }): Promise<any>;
+  updateDeliveryHub(id: string, hub: Partial<InsertDeliveryHub>): Promise<any | undefined>;
+  deleteDeliveryHub(id: string): Promise<void>;
+
+  // ==================== CATEGORY ADS ====================
+  getCategoryAds(categoryId?: string): Promise<any[]>;
+  getAllCategoryAds(): Promise<any[]>;
+  createCategoryAd(ad: InsertCategoryAd): Promise<any>;
+  updateCategoryAd(
+    id: string,
+    ad: Partial<InsertCategoryAd>
+  ): Promise<any | undefined>;
   deleteCategoryAd(id: string): Promise<void>;
-  
-  // Support Tickets
-  getTickets(userId: string): Promise<SupportTicket[]>;
-  getAllTickets(): Promise<(SupportTicket & { username?: string; userName?: string })[]>;
-  getTicket(id: string): Promise<SupportTicketWithMessages | undefined>;
-  createTicket(ticket: InsertSupportTicket): Promise<SupportTicket>;
-  updateTicketStatus(id: string, status: string): Promise<SupportTicket | undefined>;
-  addTicketMessage(message: InsertTicketMessage): Promise<TicketMessage>;
-  getTicketMessages(ticketId: string): Promise<TicketMessage[]>;
 
-  // Vendor Applications
-  getVendorApplications(): Promise<VendorApplication[]>;
-  getVendorApplication(id: string): Promise<VendorApplication | undefined>;
-  createVendorApplication(application: InsertVendorApplication): Promise<VendorApplication>;
-  updateVendorApplicationStatus(id: string, status: string, adminNote?: string): Promise<VendorApplication | undefined>;
+  // ==================== SUPPORT TICKETS ====================
+  getTickets(userId: string): Promise<any[]>;
+  getAllTickets(): Promise<any[]>;
+  getTicket(id: string): Promise<any | undefined>;
+  createTicket(ticket: InsertSupportTicket): Promise<any>;
+  updateTicketStatus(id: string, status: string): Promise<any | undefined>;
+  addTicketMessage(message: InsertTicketMessage): Promise<any>;
+  getTicketMessages(ticketId: string): Promise<any[]>;
 
-  // Vendor Products
-  getVendorProducts(vendorId: string): Promise<Product[]>;
+  // ==================== VENDOR APPLICATIONS ====================
+  getVendorApplications(): Promise<any[]>;
+  getVendorApplication(id: string): Promise<any | undefined>;
+  createVendorApplication(application: InsertVendorApplication): Promise<any>;
+  updateVendorApplicationStatus(
+    id: string,
+    status: string,
+    adminNote?: string
+  ): Promise<any | undefined>;
 
-  // E-Commerce Categories
-  getEcomCategories(): Promise<EcomCategory[]>;
-  getAllEcomCategories(): Promise<EcomCategory[]>;
-  getEcomCategory(id: string): Promise<EcomCategory | undefined>;
-  createEcomCategory(category: InsertEcomCategory): Promise<EcomCategory>;
-  updateEcomCategory(id: string, category: Partial<InsertEcomCategory>): Promise<EcomCategory | undefined>;
+  // ==================== VENDOR PRODUCTS ====================
+  getVendorProducts(vendorId: string): Promise<any[]>;
+
+  // ==================== E-COMMERCE CATEGORIES ====================
+  getEcomCategories(): Promise<any[]>;
+  getAllEcomCategories(): Promise<any[]>;
+  getEcomCategory(id: string): Promise<any | undefined>;
+  createEcomCategory(category: InsertEcomCategory): Promise<any>;
+  updateEcomCategory(
+    id: string,
+    category: Partial<InsertEcomCategory>
+  ): Promise<any | undefined>;
   deleteEcomCategory(id: string): Promise<void>;
 
-  // E-Commerce Products
-  getEcomProducts(filters?: { categoryId?: string; search?: string; minPrice?: number; maxPrice?: number; vendorId?: string; brand?: string; isFeatured?: boolean; sortBy?: string }): Promise<EcomProduct[]>;
-  getAllEcomProducts(): Promise<EcomProduct[]>;
-  getEcomProduct(id: string): Promise<EcomProduct | undefined>;
-  createEcomProduct(product: InsertEcomProduct): Promise<EcomProduct>;
-  updateEcomProduct(id: string, product: Partial<InsertEcomProduct>): Promise<EcomProduct | undefined>;
+  // ==================== E-COMMERCE PRODUCTS ====================
+  getEcomProducts(filters?: {
+    categoryId?: string;
+    search?: string;
+    minPrice?: number;
+    maxPrice?: number;
+    vendorId?: string;
+    brand?: string;
+    isFeatured?: boolean;
+    sortBy?: string;
+  }): Promise<any[]>;
+  getAllEcomProducts(): Promise<any[]>;
+  getEcomProduct(id: string): Promise<any | undefined>;
+  getEcomProductSuggestions(id: string, limit?: number): Promise<any[]>;
+  createEcomProduct(product: InsertEcomProduct): Promise<any>;
+  updateEcomProduct(
+    id: string,
+    product: Partial<InsertEcomProduct>
+  ): Promise<any | undefined>;
   deleteEcomProduct(id: string): Promise<void>;
-  getVendorEcomProducts(vendorId: string): Promise<EcomProduct[]>;
+  getVendorEcomProducts(vendorId: string): Promise<any[]>;
 
-  // E-Commerce Reviews
-  getEcomReviews(productId: string): Promise<EcomReviewWithUser[]>;
-  createEcomReview(review: InsertEcomReview): Promise<EcomReview>;
+  // ==================== E-COMMERCE REVIEWS ====================
+  getEcomReviews(productId: string): Promise<any[]>;
+  createEcomReview(review: InsertEcomReview): Promise<any>;
 
-  // Seller Profiles
-  getSellerProfile(userId: string): Promise<SellerProfile | undefined>;
-  getSellerProfileById(id: string): Promise<SellerProfile | undefined>;
-  getAllSellerProfiles(): Promise<(SellerProfile & { username?: string; name?: string })[]>;
-  createSellerProfile(profile: InsertSellerProfile): Promise<SellerProfile>;
-  updateSellerProfile(userId: string, profile: Partial<InsertSellerProfile>): Promise<SellerProfile | undefined>;
+  // ==================== SELLER PROFILES ====================
+  getSellerProfile(userId: string): Promise<any | undefined>;
+  getSellerProfileById(id: string): Promise<any | undefined>;
+  getAllSellerProfiles(): Promise<any[]>;
+  createSellerProfile(profile: InsertSellerProfile): Promise<any>;
+  updateSellerProfile(
+    userId: string,
+    profile: Partial<InsertSellerProfile>
+  ): Promise<any | undefined>;
 
-  // E-Commerce Cart
-  getEcomCartItems(userId: string): Promise<EcomCartItemWithProduct[]>;
-  addToEcomCart(item: InsertEcomCartItem): Promise<EcomCartItem>;
-  updateEcomCartItem(id: string, userId: string, quantity: number): Promise<EcomCartItem | undefined>;
+  // ==================== E-COMMERCE CART ====================
+  getEcomCartItems(userId: string): Promise<any[]>;
+  addToEcomCart(item: InsertEcomCartItem): Promise<any>;
+  updateEcomCartItem(
+    id: string,
+    userId: string,
+    quantity: number
+  ): Promise<any | undefined>;
   removeFromEcomCart(id: string, userId: string): Promise<void>;
   clearEcomCart(userId: string): Promise<void>;
 
-  // E-Commerce Wishlist
-  getEcomWishlistItems(userId: string): Promise<EcomWishlistItemWithProduct[]>;
-  addToEcomWishlist(item: InsertEcomWishlistItem): Promise<EcomWishlistItem>;
+  // ==================== E-COMMERCE WISHLIST ====================
+  getEcomWishlistItems(userId: string): Promise<any[]>;
+  addToEcomWishlist(item: InsertEcomWishlistItem): Promise<any>;
   removeFromEcomWishlist(userId: string, productId: string): Promise<void>;
 
-  // E-Commerce Orders
-  getEcomOrders(userId: string): Promise<EcomOrder[]>;
-  getAllEcomOrders(): Promise<EcomOrder[]>;
-  getVendorEcomOrders(vendorId: string): Promise<EcomOrder[]>;
-  getEcomOrder(id: string): Promise<EcomOrder | undefined>;
-  createEcomOrder(order: InsertEcomOrder): Promise<EcomOrder>;
-  updateEcomOrderStatus(id: string, status: string): Promise<EcomOrder | undefined>;
+  // ==================== E-COMMERCE ORDERS ====================
+  getEcomOrders(userId: string): Promise<any[]>;
+  getAllEcomOrders(): Promise<any[]>;
+  getVendorEcomOrders(vendorId: string): Promise<any[]>;
+  getEcomOrder(id: string): Promise<any | undefined>;
+  createEcomOrder(order: InsertEcomOrder): Promise<any>;
+  updateEcomOrderStatus(id: string, status: string): Promise<any | undefined>;
 
-  // Seller Analytics
-  getSellerStats(vendorId: string): Promise<{ totalProducts: number; totalOrders: number; totalRevenue: string; pendingOrders: number }>;
+  // ==================== SELLER ANALYTICS ====================
+  getSellerStats(vendorId: string): Promise<{
+    totalProducts: number;
+    totalOrders: number;
+    totalRevenue: string;
+    pendingOrders: number;
+  }>;
+
+  // ==================== FOOD SERVICES ====================
+  getFoodRestaurants(): Promise<any[]>;
+  getFoodRestaurant(id: string): Promise<any | undefined>;
+  createFoodRestaurant(restaurant: InsertFoodRestaurant): Promise<any>;
+  updateFoodRestaurant(
+    id: string,
+    restaurant: Partial<InsertFoodRestaurant>
+  ): Promise<any | undefined>;
+  getFoodMenuItems(restaurantId: string): Promise<any[]>;
+  getFoodMenuItem(id: string): Promise<any | undefined>;
+  createFoodMenuItem(item: InsertFoodMenuItem): Promise<any>;
+  updateFoodMenuItem(
+    id: string,
+    item: Partial<InsertFoodMenuItem>
+  ): Promise<any | undefined>;
+  deleteFoodMenuItem(id: string): Promise<void>;
+  getFoodOrders(userId: string): Promise<any[]>;
+  getFoodOrder(id: string): Promise<any | undefined>;
+  createFoodOrder(order: InsertFoodOrder): Promise<any>;
+  updateFoodOrderStatus(id: string, status: string): Promise<any | undefined>;
+
+  // ==================== TAXI SERVICES ====================
+  getTaxiVehicleTypes(): Promise<any[]>;
+  getTaxiVehicleType(id: string): Promise<any | undefined>;
+  createTaxiVehicleType(vehicleType: InsertTaxiVehicleType): Promise<any>;
+  getTaxiDrivers(): Promise<any[]>;
+  getTaxiDriver(userId: string): Promise<any | undefined>;
+  createTaxiDriver(driver: InsertTaxiDriver): Promise<any>;
+  updateTaxiDriver(
+    userId: string,
+    driver: Partial<InsertTaxiDriver>
+  ): Promise<any | undefined>;
+  updateTaxiDriverLocation(userId: string, lat: number, lng: number): Promise<void>;
+  getTaxiRides(userId: string): Promise<any[]>;
+  getTaxiRide(id: string): Promise<any | undefined>;
+  createTaxiRide(ride: InsertTaxiRide): Promise<any>;
+  updateTaxiRideStatus(id: string, status: string): Promise<any | undefined>;
+  assignTaxiRide(rideId: string, driverId: string): Promise<any | undefined>;
+
+  // ==================== HOTEL SERVICES ====================
+  getHotels(): Promise<any[]>;
+  getHotel(id: string): Promise<any | undefined>;
+  createHotel(hotel: InsertHotel): Promise<any>;
+  getHotelRooms(hotelId: string): Promise<any[]>;
+  getHotelRoom(id: string): Promise<any | undefined>;
+  createHotelRoom(room: InsertHotelRoom): Promise<any>;
+  getHotelBookings(userId: string): Promise<any[]>;
+  getHotelBooking(id: string): Promise<any | undefined>;
+  createHotelBooking(booking: InsertHotelBooking): Promise<any>;
+  updateHotelBookingStatus(
+    id: string,
+    status: string
+  ): Promise<any | undefined>;
+
+  // ==================== MOVING SERVICES ====================
+  getMovingVehicleTypes(): Promise<any[]>;
+  getMovingVehicleType(id: string): Promise<any | undefined>;
+  createMovingVehicleType(vehicleType: InsertMovingVehicleType): Promise<any>;
+  getMovingDrivers(): Promise<any[]>;
+  getMovingDriver(userId: string): Promise<any | undefined>;
+  createMovingDriver(driver: InsertMovingDriver): Promise<any>;
+  getMovingBookings(userId: string): Promise<any[]>;
+  getMovingBooking(id: string): Promise<any | undefined>;
+  createMovingBooking(booking: InsertMovingBooking): Promise<any>;
+  updateMovingBookingStatus(
+    id: string,
+    status: string
+  ): Promise<any | undefined>;
+
+  // ==================== CITY SERVICES ====================
+  getCityServiceCategories(): Promise<any[]>;
+  getCityServiceCategory(id: string): Promise<any | undefined>;
+  createCityServiceCategory(
+    category: InsertCityServiceCategory
+  ): Promise<any>;
+  getCityServices(): Promise<any[]>;
+  getCityService(id: string): Promise<any | undefined>;
+  createCityService(service: InsertCityService): Promise<any>;
+  getCityServiceProviders(): Promise<any[]>;
+  getCityServiceProvider(userId: string): Promise<any | undefined>;
+  createCityServiceProvider(provider: InsertCityServiceProvider): Promise<any>;
+  getCityServiceBookings(userId: string): Promise<any[]>;
+  getCityServiceBooking(id: string): Promise<any | undefined>;
+  createCityServiceBooking(booking: InsertCityServiceBooking): Promise<any>;
+  updateCityServiceBookingStatus(
+    id: string,
+    status: string
+  ): Promise<any | undefined>;
 }
 
+/**
+ * Helper function to generate unique IDs
+ */
+function generateId(): string {
+  return new Date().getTime().toString(36) + Math.random().toString(36).substr(2);
+}
+
+/**
+ * MongoDB/Mongoose Storage Implementation
+ */
 export class DatabaseStorage implements IStorage {
-  sessionStore: session.Store;
+  // ==================== USERS ====================
 
-  constructor() {
-    this.sessionStore = new PostgresSessionStore({ 
-      pool, 
-      createTableIfMissing: true 
-    });
+  async getUser(id: string): Promise<any | undefined> {
+    return await User.findById(id).lean();
   }
 
-  // Users
-  async getUser(id: string): Promise<User | undefined> {
-    const [user] = await db.select().from(users).where(eq(users.id, id));
-    return user || undefined;
+  async getUserByUsername(username: string): Promise<any | undefined> {
+    return await User.findOne({ username }).lean();
   }
 
-  async getUserByUsername(username: string): Promise<User | undefined> {
-    const [user] = await db.select().from(users).where(eq(users.username, username));
-    return user || undefined;
+  async getUserByPhone(phone: string): Promise<any | undefined> {
+    return await User.findOne({ phone }).lean();
   }
 
-  async getUserByPhone(phone: string): Promise<User | undefined> {
-    const [user] = await db.select().from(users).where(eq(users.phone, phone));
-    return user || undefined;
+  async createUser(insertUser: InsertUser): Promise<any> {
+    const user = new User(insertUser);
+    return await user.save();
   }
 
-  async createUser(insertUser: InsertUser): Promise<User> {
-    const [user] = await db.insert(users).values(insertUser).returning();
-    return user;
-  }
-
-  async updateUserProfile(id: string, data: { name?: string; email?: string; phone?: string }): Promise<User | undefined> {
-    const updateData: Partial<User> = {};
-    if (data.name !== undefined) updateData.name = data.name;
-    if (data.email !== undefined) updateData.email = data.email;
-    if (data.phone !== undefined) updateData.phone = data.phone;
-    
-    const [user] = await db.update(users).set(updateData).where(eq(users.id, id)).returning();
-    return user || undefined;
+  async updateUserProfile(
+    id: string,
+    data: { name?: string; email?: string; phone?: string }
+  ): Promise<any | undefined> {
+    return await User.findByIdAndUpdate(id, data, { new: true }).lean();
   }
 
   async updateUserPassword(id: string, password: string): Promise<void> {
-    await db.update(users).set({ password }).where(eq(users.id, id));
+    await User.findByIdAndUpdate(id, { password });
   }
 
   async updateUserLoginPin(id: string, loginPin: string): Promise<void> {
-    await db.update(users).set({ loginPin }).where(eq(users.id, id));
+    await User.findByIdAndUpdate(id, { loginPin });
   }
 
-  // Categories
-  async getCategories(): Promise<Category[]> {
-    return db.select().from(categories).where(eq(categories.isActive, true)).orderBy(categories.sortOrder);
+  // ==================== CATEGORIES ====================
+
+  async getCategories(): Promise<any[]> {
+    return await Category.find({ isActive: true }).sort({ sortOrder: 1 }).lean();
   }
 
-  async getAllCategories(): Promise<Category[]> {
-    return db.select().from(categories).orderBy(categories.sortOrder);
+  async getAllCategories(): Promise<any[]> {
+    return await Category.find().sort({ sortOrder: 1 }).lean();
   }
 
-  async getCategory(id: string): Promise<Category | undefined> {
-    const [category] = await db.select().from(categories).where(eq(categories.id, id));
-    return category || undefined;
+  async getCategory(id: string): Promise<any | undefined> {
+    return await Category.findById(id).lean();
   }
 
-  async createCategory(category: InsertCategory): Promise<Category> {
-    const [created] = await db.insert(categories).values(category).returning();
-    return created;
+  async createCategory(category: InsertCategory): Promise<any> {
+    const newCategory = new Category(category);
+    return await newCategory.save();
   }
 
-  async updateCategory(id: string, category: Partial<InsertCategory>): Promise<Category | undefined> {
-    const [updated] = await db.update(categories).set(category).where(eq(categories.id, id)).returning();
-    return updated || undefined;
+  async updateCategory(
+    id: string,
+    category: Partial<InsertCategory>
+  ): Promise<any | undefined> {
+    return await Category.findByIdAndUpdate(id, category, { new: true }).lean();
   }
 
   async deleteCategory(id: string): Promise<void> {
-    await db.delete(categories).where(eq(categories.id, id));
+    await Category.findByIdAndDelete(id);
   }
 
-  // Products
-  async getProducts(): Promise<Product[]> {
-    return db.select().from(products).where(eq(products.isActive, true));
+  // ==================== PRODUCTS ====================
+
+  async getProducts(): Promise<any[]> {
+    return await Product.find({ isActive: true }).lean();
   }
 
-  async getAllProducts(): Promise<Product[]> {
-    return db.select().from(products);
+  async getAllProducts(): Promise<any[]> {
+    return await Product.find().lean();
   }
 
-  async getProduct(id: string): Promise<Product | undefined> {
-    const [product] = await db.select().from(products).where(eq(products.id, id));
-    return product || undefined;
+  async getProduct(id: string): Promise<any | undefined> {
+    return await Product.findById(id).lean();
   }
 
-  async getProductsByCategory(categoryId: string): Promise<Product[]> {
-    return db.select().from(products).where(
-      and(eq(products.categoryId, categoryId), eq(products.isActive, true))
-    );
+  async getProductsByCategory(categoryId: string): Promise<any[]> {
+    return await Product.find({ categoryId, isActive: true }).lean();
   }
 
-  async createProduct(product: InsertProduct): Promise<Product> {
-    const [created] = await db.insert(products).values(product).returning();
-    return created;
+  async getProductSuggestions(id: string, limit = 5): Promise<any[]> {
+    const currentProduct = await Product.findById(id).lean();
+    if (!currentProduct) {
+      return [];
+    }
+
+    const categoryCandidates = await Product.find({
+      _id: { $ne: currentProduct._id },
+      categoryId: currentProduct.categoryId,
+      isActive: true,
+      stock: { $gt: 0 },
+    })
+      .sort({ rating: -1, reviewCount: -1, createdAt: -1 })
+      .limit(24)
+      .lean();
+
+    const rankedCategorySuggestions = rankSuggestedProducts(currentProduct, categoryCandidates, limit);
+
+    if (rankedCategorySuggestions.length >= limit) {
+      return rankedCategorySuggestions;
+    }
+
+    const fallbackProducts = await Product.find({
+      _id: { $ne: currentProduct._id },
+      isActive: true,
+      stock: { $gt: 0 },
+    })
+      .sort({ rating: -1, reviewCount: -1, createdAt: -1 })
+      .limit(24)
+      .lean();
+
+    return mergeUniqueSuggestions(rankedCategorySuggestions, fallbackProducts, limit);
   }
 
-  async updateProduct(id: string, product: Partial<InsertProduct>): Promise<Product | undefined> {
-    const [updated] = await db.update(products).set(product).where(eq(products.id, id)).returning();
-    return updated || undefined;
+  async createProduct(product: InsertProduct): Promise<any> {
+    const newProduct = new Product(buildProductWritePayload(product));
+    return await newProduct.save();
+  }
+
+  async updateProduct(
+    id: string,
+    product: Partial<InsertProduct>
+  ): Promise<any | undefined> {
+    return await Product.findByIdAndUpdate(id, buildProductWritePayload(product), { new: true }).lean();
+  }
+
+  async incrementProductDemand(id: string, amount = 1): Promise<any | undefined> {
+    return await Product.findByIdAndUpdate(
+      id,
+      {
+        $inc: { demandCount: amount },
+        $set: { lastUpdated: new Date() },
+      },
+      { new: true }
+    ).lean();
   }
 
   async deleteProduct(id: string): Promise<void> {
-    await db.delete(products).where(eq(products.id, id));
+    await Product.findByIdAndDelete(id);
   }
 
-  // Cart
-  async getCartItems(userId: string): Promise<CartItemWithProduct[]> {
-    const items = await db.select().from(cartItems)
-      .innerJoin(products, eq(cartItems.productId, products.id))
-      .where(eq(cartItems.userId, userId));
-    
-    return items.map(item => ({
-      ...item.cart_items,
-      product: item.products,
-    }));
-  }
+  // ==================== CART ====================
 
-  async addToCart(item: InsertCartItem): Promise<CartItem> {
-    const conditions = [
-      eq(cartItems.userId, item.userId),
-      eq(cartItems.productId, item.productId),
-    ];
-    if (item.variant) {
-      conditions.push(eq(cartItems.variant, item.variant));
-    } else {
-      conditions.push(sql`${cartItems.variant} IS NULL`);
+  async getCartItems(userId: string): Promise<any[]> {
+    const items = await CartItem.find({ userId }).lean();
+    if (items.length === 0) {
+      return [];
     }
-    const existing = await db.select().from(cartItems).where(and(...conditions));
-    
-    if (existing.length > 0) {
-      const [updated] = await db.update(cartItems)
-        .set({ quantity: (existing[0].quantity || 1) + (item.quantity || 1) })
-        .where(eq(cartItems.id, existing[0].id))
-        .returning();
-      return updated;
+
+    const products = await Product.find({
+      _id: { $in: items.map((item) => item.productId) },
+    }).lean();
+    const productsById = new Map(products.map((product) => [product._id, product]));
+
+    return items
+      .map((item) => ({
+        ...item,
+        product: productsById.get(item.productId) ?? null,
+      }))
+      .filter((item) => item.product);
+  }
+
+  async addToCart(item: InsertCartItem): Promise<any> {
+    const existing = await CartItem.findOne({
+      userId: item.userId,
+      productId: item.productId,
+      ...(item.variant && { variant: item.variant }),
+    });
+
+    if (existing) {
+      existing.quantity = (existing.quantity || 1) + (item.quantity || 1);
+      return await existing.save();
     }
-    
-    const [created] = await db.insert(cartItems).values(item).returning();
-    return created;
+
+    const cartItem = new CartItem({
+      _id: generateId("cart"),
+      ...item,
+    });
+    return await cartItem.save();
   }
 
-  async updateCartItem(id: string, quantity: number): Promise<CartItem | undefined> {
-    const [updated] = await db.update(cartItems).set({ quantity }).where(eq(cartItems.id, id)).returning();
-    return updated || undefined;
+  async updateCartItem(id: string, quantity: number): Promise<any | undefined> {
+    return await CartItem.findByIdAndUpdate(id, { quantity }, { new: true }).lean();
   }
 
-  async updateCartItemForUser(id: string, userId: string, quantity: number): Promise<CartItem | undefined> {
-    // Only update if the cart item belongs to the user (IDOR prevention)
-    const [updated] = await db.update(cartItems)
-      .set({ quantity })
-      .where(and(eq(cartItems.id, id), eq(cartItems.userId, userId)))
-      .returning();
-    return updated || undefined;
+  async updateCartItemForUser(
+    id: string,
+    userId: string,
+    quantity: number
+  ): Promise<any | undefined> {
+    return await CartItem.findOneAndUpdate(
+      { _id: id, userId },
+      { quantity },
+      { new: true }
+    ).lean();
   }
 
   async removeFromCart(id: string): Promise<void> {
-    await db.delete(cartItems).where(eq(cartItems.id, id));
+    await CartItem.findByIdAndDelete(id);
   }
 
   async removeFromCartForUser(id: string, userId: string): Promise<void> {
-    // Only delete if the cart item belongs to the user (IDOR prevention)
-    await db.delete(cartItems).where(and(eq(cartItems.id, id), eq(cartItems.userId, userId)));
+    await CartItem.findOneAndDelete({ _id: id, userId });
   }
 
   async clearCart(userId: string): Promise<void> {
-    await db.delete(cartItems).where(eq(cartItems.userId, userId));
+    await CartItem.deleteMany({ userId });
   }
 
-  // Wishlist
-  async getWishlistItems(userId: string): Promise<WishlistItemWithProduct[]> {
-    const items = await db.select().from(wishlistItems)
-      .innerJoin(products, eq(wishlistItems.productId, products.id))
-      .where(eq(wishlistItems.userId, userId));
-    
-    return items.map(item => ({
-      ...item.wishlist_items,
-      product: item.products,
-    }));
-  }
+  // ==================== WISHLIST ====================
 
-  async addToWishlist(item: InsertWishlistItem): Promise<WishlistItem> {
-    const existing = await db.select().from(wishlistItems).where(
-      and(eq(wishlistItems.userId, item.userId), eq(wishlistItems.productId, item.productId))
-    );
-    
-    if (existing.length > 0) {
-      return existing[0];
+  async getWishlistItems(userId: string): Promise<any[]> {
+    const items = await WishlistItem.find({ userId }).lean();
+    if (items.length === 0) {
+      return [];
     }
-    
-    const [created] = await db.insert(wishlistItems).values(item).returning();
-    return created;
+
+    const products = await Product.find({
+      _id: { $in: items.map((item) => item.productId) },
+    }).lean();
+    const productsById = new Map(products.map((product) => [product._id, product]));
+
+    return items
+      .map((item) => ({
+        ...item,
+        product: productsById.get(item.productId) ?? null,
+      }))
+      .filter((item) => item.product);
+  }
+
+  async addToWishlist(item: InsertWishlistItem): Promise<any> {
+    const existing = await WishlistItem.findOne({
+      userId: item.userId,
+      productId: item.productId,
+    });
+
+    if (existing) {
+      return existing;
+    }
+
+    const wishlistItem = new WishlistItem({
+      _id: generateId("wishlist"),
+      ...item,
+    });
+    return await wishlistItem.save();
   }
 
   async removeFromWishlist(userId: string, productId: string): Promise<void> {
-    await db.delete(wishlistItems).where(
-      and(eq(wishlistItems.userId, userId), eq(wishlistItems.productId, productId))
-    );
+    await WishlistItem.findOneAndDelete({ userId, productId });
   }
 
-  // Orders
-  async getOrders(userId: string): Promise<Order[]> {
-    return db.select().from(orders).where(eq(orders.userId, userId)).orderBy(desc(orders.createdAt));
+  // ==================== ORDERS ====================
+
+  async getOrders(userId: string): Promise<any[]> {
+    return await Order.find({ userId }).sort({ createdAt: -1 }).lean();
   }
 
-  async getAllOrders(): Promise<(Order & { customerName?: string; customerEmail?: string; customerPhone?: string })[]> {
-    const result = await db
-      .select({
-        order: orders,
-        customerName: users.name,
-        customerEmail: users.email,
-        customerPhone: users.phone,
-      })
-      .from(orders)
-      .leftJoin(users, eq(orders.userId, users.id))
-      .orderBy(desc(orders.createdAt));
-    
-    return result.map(r => ({
-      ...r.order,
-      customerName: r.customerName || undefined,
-      customerEmail: r.customerEmail || undefined,
-      customerPhone: r.customerPhone || undefined,
-    }));
+  async getAllOrders(): Promise<any[]> {
+    return await Order.find()
+      .sort({ createdAt: -1 })
+      .populate("userId")
+      .lean();
   }
 
-  async getOrder(id: string): Promise<Order | undefined> {
-    const [order] = await db.select().from(orders).where(eq(orders.id, id));
-    return order || undefined;
+  async getOrder(id: string): Promise<any | undefined> {
+    return await Order.findById(id).lean();
   }
 
-  async getOrderWithCustomer(id: string): Promise<(Order & { customerName?: string; customerEmail?: string; customerPhone?: string; customerUsername?: string }) | undefined> {
-    const result = await db
-      .select({
-        order: orders,
-        customerName: users.name,
-        customerEmail: users.email,
-        customerPhone: users.phone,
-        customerUsername: users.username,
-      })
-      .from(orders)
-      .leftJoin(users, eq(orders.userId, users.id))
-      .where(eq(orders.id, id));
-    
-    if (result.length === 0) return undefined;
-    const r = result[0];
-    return {
-      ...r.order,
-      customerName: r.customerName || undefined,
-      customerEmail: r.customerEmail || undefined,
-      customerPhone: r.customerPhone || undefined,
-      customerUsername: r.customerUsername || undefined,
-    };
+  async getOrderWithCustomer(id: string): Promise<any | undefined> {
+    return await Order.findById(id)
+      .populate("userId", "name email phone username")
+      .lean();
   }
 
   private generateOrderNumber(): string {
-    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-    let result = 'CB';
+    const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let result = "CB";
     for (let i = 0; i < 6; i++) {
       result += chars.charAt(Math.floor(Math.random() * chars.length));
     }
     return result;
   }
 
-  async createOrder(order: InsertOrder): Promise<Order> {
+  async createOrder(order: InsertOrder): Promise<any> {
     for (let attempt = 0; attempt < 5; attempt++) {
       try {
+        const incomingOrder = order as InsertOrder & {
+          _id?: string;
+          deliverySlot?: string;
+          paymentId?: string;
+          items: CheckoutOrderItem[];
+          totalAmount: number | string;
+          paymentMethod?: string;
+          paymentStatus?: "pending" | "completed" | "failed";
+        };
+        const productIds = [...new Set(incomingOrder.items.map((item) => item.productId))];
+        const products = productIds.length > 0
+          ? await Product.find({ _id: { $in: productIds } }).lean()
+          : [];
+        const productById = new Map(products.map((product) => [String(product._id), product]));
+        const normalizedItems = incomingOrder.items.map((item) => ({
+          productId: item.productId,
+          name: item.name,
+          price: toPositiveNumber(item.price),
+          quantity: item.quantity,
+          unit: item.unit || productById.get(item.productId)?.unit || "item",
+        }));
         const orderNumber = this.generateOrderNumber();
-        const [created] = await db.insert(orders).values({ ...order, orderNumber }).returning();
-        return created;
+        const newOrder = new Order({
+          _id: incomingOrder._id || generateId("order"),
+          orderNumber,
+          userId: incomingOrder.userId,
+          items: normalizedItems,
+          totalAmount: toPositiveNumber(incomingOrder.totalAmount),
+          deliveryAddress: incomingOrder.deliveryAddress,
+          deliveryLat: typeof incomingOrder.deliveryLat === "number" ? incomingOrder.deliveryLat : 0,
+          deliveryLng: typeof incomingOrder.deliveryLng === "number" ? incomingOrder.deliveryLng : 0,
+          deliverySlot: incomingOrder.deliverySlot,
+          status: incomingOrder.status,
+          paymentMethod: normalizeCheckoutPaymentMethod(incomingOrder.paymentMethod),
+          paymentId: incomingOrder.paymentId,
+          paymentStatus: incomingOrder.paymentStatus || (incomingOrder.paymentId ? "completed" : "pending"),
+          notes: incomingOrder.notes,
+        });
+        return await newOrder.save();
       } catch (err: any) {
-        if (err?.code === '23505' && attempt < 4) continue;
+        if (err.code === 11000 && attempt < 4) continue;
         throw err;
       }
     }
-    throw new Error("Failed to generate unique order number");
   }
 
-  async updateOrderStatus(id: string, status: string): Promise<Order | undefined> {
-    const [updated] = await db.update(orders).set({ status }).where(eq(orders.id, id)).returning();
-    return updated || undefined;
+  async updateOrderStatus(id: string, status: string): Promise<any | undefined> {
+    return await Order.findByIdAndUpdate(id, { status }, { new: true }).lean();
   }
 
-  // Banners
-  async getBanners(): Promise<Banner[]> {
-    return db.select().from(banners).where(eq(banners.isActive, true)).orderBy(banners.sortOrder);
+  // ==================== BANNERS ====================
+
+  async getBanners(): Promise<any[]> {
+    return await Banner.find({ isActive: true }).sort({ sortOrder: 1 }).lean();
   }
 
-  async createBanner(banner: InsertBanner): Promise<Banner> {
-    const [created] = await db.insert(banners).values(banner).returning();
-    return created;
+  async createBanner(banner: InsertBanner): Promise<any> {
+    const newBanner = new Banner(banner);
+    return await newBanner.save();
   }
 
-  async updateBanner(id: string, banner: Partial<InsertBanner>): Promise<Banner | undefined> {
-    const [updated] = await db.update(banners).set(banner).where(eq(banners.id, id)).returning();
-    return updated || undefined;
+  async updateBanner(
+    id: string,
+    banner: Partial<InsertBanner>
+  ): Promise<any | undefined> {
+    return await Banner.findByIdAndUpdate(id, banner, { new: true }).lean();
   }
 
   async deleteBanner(id: string): Promise<void> {
-    await db.delete(banners).where(eq(banners.id, id));
+    await Banner.findByIdAndDelete(id);
   }
 
-  // Category Ads
-  async getCategoryAds(categoryId?: string): Promise<CategoryAd[]> {
-    if (categoryId) {
-      return db.select().from(categoryAds)
-        .where(and(eq(categoryAds.isActive, true), eq(categoryAds.categoryId, categoryId)))
-        .orderBy(categoryAds.sortOrder);
-    }
-    return db.select().from(categoryAds)
-      .where(eq(categoryAds.isActive, true))
-      .orderBy(categoryAds.sortOrder);
+  // ==================== SERVICES ====================
+
+  async getServices(): Promise<any[]> {
+    return await Service.find().sort({ sortOrder: 1 }).lean();
   }
 
-  async getAllCategoryAds(): Promise<CategoryAd[]> {
-    return db.select().from(categoryAds).orderBy(categoryAds.sortOrder);
-  }
-
-  async createCategoryAd(ad: InsertCategoryAd): Promise<CategoryAd> {
-    const [created] = await db.insert(categoryAds).values(ad).returning();
-    return created;
-  }
-
-  async updateCategoryAd(id: string, ad: Partial<InsertCategoryAd>): Promise<CategoryAd | undefined> {
-    const [updated] = await db.update(categoryAds).set(ad).where(eq(categoryAds.id, id)).returning();
-    return updated || undefined;
-  }
-
-  async deleteCategoryAd(id: string): Promise<void> {
-    await db.delete(categoryAds).where(eq(categoryAds.id, id));
-  }
-
-  // Services
-  async getServices(): Promise<Service[]> {
-    return db.select().from(services).orderBy(services.sortOrder);
-  }
-
-  async updateService(id: string, service: Partial<InsertService>): Promise<Service | undefined> {
-    const [updated] = await db.update(services).set(service).where(eq(services.id, id)).returning();
-    return updated || undefined;
+  async updateService(
+    id: string,
+    service: Partial<InsertService>
+  ): Promise<any | undefined> {
+    return await Service.findByIdAndUpdate(id, service, { new: true }).lean();
   }
 
   async initializeServices(): Promise<void> {
-    const existingServices = await db.select().from(services);
-    if (existingServices.length > 0) return;
-
-    const defaultServices = [
-      { name: "Grocery", description: "Fresh & Local Delivered Fast", image: "https://images.unsplash.com/photo-1542838132-92c53300491e?w=400", isActive: true, sortOrder: 0 },
-      { name: "E-Commerce", description: "Essentials & Elegance", image: "https://images.unsplash.com/photo-1441986300917-64674bd600d8?w=400", isActive: false, sortOrder: 1 },
-      { name: "Food", description: "Delicious Meals Delivered", image: "https://images.unsplash.com/photo-1504674900247-0877df9cc836?w=400", isActive: false, sortOrder: 2 },
-      { name: "City Move", description: "Instant Delivery", image: "https://images.unsplash.com/photo-1449965408869-eaa3f722e40d?w=400", isActive: false, sortOrder: 3 },
-      { name: "Hotel", description: "Book Your Stay", image: "https://images.unsplash.com/photo-1566073771259-6a8506099945?w=400", isActive: false, sortOrder: 4 },
-      { name: "Taxi", description: "Ride With Comfort", image: "https://images.unsplash.com/photo-1549317661-bd32c8ce0db2?w=400", isActive: false, sortOrder: 5 },
+    const services = [
+      { name: "Grocery", isActive: true, sortOrder: 1 },
+      { name: "Food", isActive: true, sortOrder: 2 },
+      { name: "Taxi", isActive: true, sortOrder: 3 },
+      { name: "Hotel", isActive: true, sortOrder: 4 },
+      { name: "Moving", isActive: true, sortOrder: 5 },
+      { name: "City Services", isActive: true, sortOrder: 6 },
     ];
 
-    await db.insert(services).values(defaultServices);
-  }
-
-  // Addresses
-  async getAddresses(userId: string): Promise<Address[]> {
-    return db.select().from(addresses).where(eq(addresses.userId, userId)).orderBy(desc(addresses.isDefault));
-  }
-
-  async getAddress(id: string, userId: string): Promise<Address | undefined> {
-    const [address] = await db.select().from(addresses).where(and(eq(addresses.id, id), eq(addresses.userId, userId)));
-    return address || undefined;
-  }
-
-  async createAddress(address: InsertAddress): Promise<Address> {
-    // If this is the first address or marked as default, clear other defaults
-    if (address.isDefault) {
-      await db.update(addresses).set({ isDefault: false }).where(eq(addresses.userId, address.userId));
+    for (const service of services) {
+      const existing = await Service.findOne({ name: service.name });
+      if (!existing) {
+        const newService = new Service(service);
+        await newService.save();
+      }
     }
-    const [created] = await db.insert(addresses).values(address).returning();
-    return created;
   }
 
-  async updateAddress(id: string, userId: string, address: Partial<InsertAddress>): Promise<Address | undefined> {
-    // If setting as default, clear other defaults first
-    if (address.isDefault) {
-      await db.update(addresses).set({ isDefault: false }).where(eq(addresses.userId, userId));
-    }
-    const [updated] = await db.update(addresses).set(address).where(and(eq(addresses.id, id), eq(addresses.userId, userId))).returning();
-    return updated || undefined;
+  // ==================== ADDRESSES ====================
+
+  async getAddresses(userId: string): Promise<any[]> {
+    return await Address.find({ userId }).lean();
+  }
+
+  async getAddress(id: string, userId: string): Promise<any | undefined> {
+    return await Address.findOne({ _id: id, userId }).lean();
+  }
+
+  async createAddress(address: InsertAddress): Promise<any> {
+    const newAddress = new Address(address);
+    return await newAddress.save();
+  }
+
+  async updateAddress(
+    id: string,
+    userId: string,
+    address: Partial<InsertAddress>
+  ): Promise<any | undefined> {
+    return await Address.findOneAndUpdate({ _id: id, userId }, address, {
+      new: true,
+    }).lean();
   }
 
   async deleteAddress(id: string, userId: string): Promise<void> {
-    await db.delete(addresses).where(and(eq(addresses.id, id), eq(addresses.userId, userId)));
+    await Address.findOneAndDelete({ _id: id, userId });
   }
 
-  async setDefaultAddress(id: string, userId: string): Promise<Address | undefined> {
-    // Clear all defaults for user
-    await db.update(addresses).set({ isDefault: false }).where(eq(addresses.userId, userId));
-    // Set the specified address as default
-    const [updated] = await db.update(addresses).set({ isDefault: true }).where(and(eq(addresses.id, id), eq(addresses.userId, userId))).returning();
-    return updated || undefined;
-  }
-  // Support Tickets
-  async getTickets(userId: string): Promise<SupportTicket[]> {
-    return db.select().from(supportTickets).where(eq(supportTickets.userId, userId)).orderBy(desc(supportTickets.createdAt));
+  async setDefaultAddress(id: string, userId: string): Promise<any | undefined> {
+    await Address.updateMany({ userId }, { isDefault: false });
+    return await Address.findOneAndUpdate(
+      { _id: id, userId },
+      { isDefault: true },
+      { new: true }
+    ).lean();
   }
 
-  async getAllTickets(): Promise<(SupportTicket & { username?: string; userName?: string })[]> {
-    const tickets = await db.select().from(supportTickets).orderBy(desc(supportTickets.createdAt));
-    const result = [];
-    for (const ticket of tickets) {
-      const user = await this.getUser(ticket.userId);
-      result.push({
-        ...ticket,
-        username: user?.username,
-        userName: user?.name || user?.username,
-      });
-    }
-    return result;
+  // ==================== DELIVERY HUBS ====================
+
+  async getDeliveryHubs(): Promise<any[]> {
+    return await DeliveryHub.find().sort({ state: 1, city: 1, pincode: 1 }).lean();
   }
 
-  async getTicket(id: string): Promise<SupportTicketWithMessages | undefined> {
-    const [ticket] = await db.select().from(supportTickets).where(eq(supportTickets.id, id));
+  async getDeliveryHub(id: string): Promise<any | undefined> {
+    return await DeliveryHub.findById(id).lean();
+  }
+
+  async getDeliveryHubByPincode(pincode: string): Promise<any | undefined> {
+    return await DeliveryHub.findOne({ pincode }).lean();
+  }
+
+  async createDeliveryHub(hub: InsertDeliveryHub & { _id: string }): Promise<any> {
+    const newHub = new DeliveryHub(hub);
+    return await newHub.save();
+  }
+
+  async updateDeliveryHub(
+    id: string,
+    hub: Partial<InsertDeliveryHub>
+  ): Promise<any | undefined> {
+    return await DeliveryHub.findByIdAndUpdate(id, hub, { new: true }).lean();
+  }
+
+  async deleteDeliveryHub(id: string): Promise<void> {
+    await DeliveryHub.findByIdAndDelete(id);
+  }
+
+  // ==================== CATEGORY ADS ====================
+
+  async getCategoryAds(categoryId?: string): Promise<any[]> {
+    const query = categoryId ? { categoryId, isActive: true } : { isActive: true };
+    return await CategoryAd.find(query).sort({ sortOrder: 1 }).lean();
+  }
+
+  async getAllCategoryAds(): Promise<any[]> {
+    return await CategoryAd.find().sort({ sortOrder: 1 }).lean();
+  }
+
+  async createCategoryAd(ad: InsertCategoryAd): Promise<any> {
+    const newAd = new CategoryAd(ad);
+    return await newAd.save();
+  }
+
+  async updateCategoryAd(
+    id: string,
+    ad: Partial<InsertCategoryAd>
+  ): Promise<any | undefined> {
+    return await CategoryAd.findByIdAndUpdate(id, ad, { new: true }).lean();
+  }
+
+  async deleteCategoryAd(id: string): Promise<void> {
+    await CategoryAd.findByIdAndDelete(id);
+  }
+
+  // ==================== SUPPORT TICKETS ====================
+
+  async getTickets(userId: string): Promise<any[]> {
+    return await SupportTicket.find({ userId }).lean();
+  }
+
+  async getAllTickets(): Promise<any[]> {
+    return await SupportTicket.find()
+      .populate("userId", "username name")
+      .lean();
+  }
+
+  async getTicket(id: string): Promise<any | undefined> {
+    const ticket = await SupportTicket.findById(id)
+      .populate("userId", "username")
+      .lean();
     if (!ticket) return undefined;
-    const messages = await db.select().from(ticketMessages).where(eq(ticketMessages.ticketId, id)).orderBy(ticketMessages.createdAt);
-    const user = await this.getUser(ticket.userId);
-    return { ...ticket, messages, username: user?.username, userName: user?.name || user?.username };
+    const messages = await TicketMessage.find({ ticketId: id })
+      .populate("senderId", "name")
+      .lean();
+    return { ...ticket, messages };
   }
 
-  async createTicket(ticket: InsertSupportTicket): Promise<SupportTicket> {
-    const [created] = await db.insert(supportTickets).values(ticket).returning();
-    return created;
+  async createTicket(ticket: InsertSupportTicket): Promise<any> {
+    const newTicket = new SupportTicket(ticket);
+    return await newTicket.save();
   }
 
-  async updateTicketStatus(id: string, status: string): Promise<SupportTicket | undefined> {
-    const [updated] = await db.update(supportTickets).set({ status, updatedAt: new Date() }).where(eq(supportTickets.id, id)).returning();
-    return updated || undefined;
+  async updateTicketStatus(id: string, status: string): Promise<any | undefined> {
+    return await SupportTicket.findByIdAndUpdate(id, { status }, { new: true }).lean();
   }
 
-  async addTicketMessage(message: InsertTicketMessage): Promise<TicketMessage> {
-    const [created] = await db.insert(ticketMessages).values(message).returning();
-    await db.update(supportTickets).set({ updatedAt: new Date() }).where(eq(supportTickets.id, message.ticketId));
-    return created;
+  async addTicketMessage(message: InsertTicketMessage): Promise<any> {
+    const newMessage = new TicketMessage(message);
+    return await newMessage.save();
   }
 
-  async getTicketMessages(ticketId: string): Promise<TicketMessage[]> {
-    return db.select().from(ticketMessages).where(eq(ticketMessages.ticketId, ticketId)).orderBy(ticketMessages.createdAt);
+  async getTicketMessages(ticketId: string): Promise<any[]> {
+    return await TicketMessage.find({ ticketId }).lean();
   }
 
-  // Vendor Applications
-  async getVendorApplications(): Promise<VendorApplication[]> {
-    return db.select().from(vendorApplications).orderBy(desc(vendorApplications.createdAt));
+  // ==================== VENDOR APPLICATIONS ====================
+
+  async getVendorApplications(): Promise<any[]> {
+    return await VendorApplication.find().lean();
   }
 
-  async getVendorApplication(id: string): Promise<VendorApplication | undefined> {
-    const [app] = await db.select().from(vendorApplications).where(eq(vendorApplications.id, id));
-    return app || undefined;
+  async getVendorApplication(id: string): Promise<any | undefined> {
+    return await VendorApplication.findById(id).lean();
   }
 
-  async createVendorApplication(application: InsertVendorApplication): Promise<VendorApplication> {
-    const [created] = await db.insert(vendorApplications).values(application).returning();
-    return created;
+  async createVendorApplication(
+    application: InsertVendorApplication
+  ): Promise<any> {
+    const newApp = new VendorApplication(application);
+    return await newApp.save();
   }
 
-  async updateVendorApplicationStatus(id: string, status: string, adminNote?: string): Promise<VendorApplication | undefined> {
-    const updateData: Partial<VendorApplication> = { status };
-    if (adminNote !== undefined) updateData.adminNote = adminNote;
-    const [updated] = await db.update(vendorApplications).set(updateData).where(eq(vendorApplications.id, id)).returning();
-    return updated || undefined;
+  async updateVendorApplicationStatus(
+    id: string,
+    status: string,
+    adminNote?: string
+  ): Promise<any | undefined> {
+    const update: any = { status };
+    if (adminNote) update.adminNote = adminNote;
+    return await VendorApplication.findByIdAndUpdate(id, update, { new: true }).lean();
   }
 
-  // Vendor Products
-  async getVendorProducts(vendorId: string): Promise<Product[]> {
-    return db.select().from(products).where(eq(products.vendorId, vendorId));
+  // ==================== VENDOR PRODUCTS ====================
+
+  async getVendorProducts(vendorId: string): Promise<any[]> {
+    return await Product.find({ vendorId }).lean();
   }
 
-  // E-Commerce Categories
-  async getEcomCategories(): Promise<EcomCategory[]> {
-    return db.select().from(ecomCategories).where(eq(ecomCategories.isActive, true)).orderBy(ecomCategories.sortOrder);
+  // ==================== E-COMMERCE CATEGORIES ====================
+
+  async getEcomCategories(): Promise<any[]> {
+    return await EcomCategory.find({ isActive: true })
+      .sort({ sortOrder: 1 })
+      .lean();
   }
 
-  async getAllEcomCategories(): Promise<EcomCategory[]> {
-    return db.select().from(ecomCategories).orderBy(ecomCategories.sortOrder);
+  async getAllEcomCategories(): Promise<any[]> {
+    return await EcomCategory.find().sort({ sortOrder: 1 }).lean();
   }
 
-  async getEcomCategory(id: string): Promise<EcomCategory | undefined> {
-    const [cat] = await db.select().from(ecomCategories).where(eq(ecomCategories.id, id));
-    return cat || undefined;
+  async getEcomCategory(id: string): Promise<any | undefined> {
+    return await EcomCategory.findById(id).lean();
   }
 
-  async createEcomCategory(category: InsertEcomCategory): Promise<EcomCategory> {
-    const [created] = await db.insert(ecomCategories).values(category).returning();
-    return created;
+  async createEcomCategory(category: InsertEcomCategory): Promise<any> {
+    const newCategory = new EcomCategory(category);
+    return await newCategory.save();
   }
 
-  async updateEcomCategory(id: string, category: Partial<InsertEcomCategory>): Promise<EcomCategory | undefined> {
-    const [updated] = await db.update(ecomCategories).set(category).where(eq(ecomCategories.id, id)).returning();
-    return updated || undefined;
+  async updateEcomCategory(
+    id: string,
+    category: Partial<InsertEcomCategory>
+  ): Promise<any | undefined> {
+    return await EcomCategory.findByIdAndUpdate(id, category, { new: true }).lean();
   }
 
   async deleteEcomCategory(id: string): Promise<void> {
-    await db.delete(ecomCategories).where(eq(ecomCategories.id, id));
+    await EcomCategory.findByIdAndDelete(id);
   }
 
-  // E-Commerce Products
-  async getEcomProducts(filters?: { categoryId?: string; search?: string; minPrice?: number; maxPrice?: number; vendorId?: string; brand?: string; isFeatured?: boolean; sortBy?: string }): Promise<EcomProduct[]> {
-    const conditions = [eq(ecomProducts.isActive, true), eq(ecomProducts.isApproved, true)];
-    
-    if (filters?.categoryId) conditions.push(eq(ecomProducts.categoryId, filters.categoryId));
-    if (filters?.vendorId) conditions.push(eq(ecomProducts.vendorId, filters.vendorId));
-    if (filters?.brand) conditions.push(eq(ecomProducts.brand, filters.brand));
-    if (filters?.isFeatured) conditions.push(eq(ecomProducts.isFeatured, true));
-    if (filters?.search) conditions.push(ilike(ecomProducts.name, `%${filters.search}%`));
-    if (filters?.minPrice) conditions.push(gte(ecomProducts.price, String(filters.minPrice)));
-    if (filters?.maxPrice) conditions.push(lte(ecomProducts.price, String(filters.maxPrice)));
+  // ==================== E-COMMERCE PRODUCTS ====================
 
-    let query = db.select().from(ecomProducts).where(and(...conditions));
+  async getEcomProducts(filters?: {
+    categoryId?: string;
+    search?: string;
+    minPrice?: number;
+    maxPrice?: number;
+    vendorId?: string;
+    brand?: string;
+    isFeatured?: boolean;
+    sortBy?: string;
+  }): Promise<any[]> {
+    let query: any = { isActive: true, isApproved: true };
 
-    if (filters?.sortBy === 'price_asc') {
-      return query.orderBy(ecomProducts.price);
-    } else if (filters?.sortBy === 'price_desc') {
-      return query.orderBy(desc(ecomProducts.price));
-    } else if (filters?.sortBy === 'rating') {
-      return query.orderBy(desc(ecomProducts.rating));
-    } else if (filters?.sortBy === 'newest') {
-      return query.orderBy(desc(ecomProducts.createdAt));
+    if (filters?.categoryId) query.categoryId = filters.categoryId;
+    if (filters?.vendorId) query.vendorId = filters.vendorId;
+    if (filters?.brand) query.brand = filters.brand;
+    if (filters?.isFeatured) query.isFeatured = true;
+    if (filters?.search) {
+      query.$or = [
+        { name: { $regex: filters.search, $options: "i" } },
+        { description: { $regex: filters.search, $options: "i" } },
+      ];
     }
-    return query.orderBy(desc(ecomProducts.createdAt));
+    if (filters?.minPrice || filters?.maxPrice) {
+      query.price = {};
+      if (filters?.minPrice) query.price.$gte = filters.minPrice;
+      if (filters?.maxPrice) query.price.$lte = filters.maxPrice;
+    }
+
+    let sortBy: any = { createdAt: -1 };
+    if (filters?.sortBy === "price-low") sortBy = { price: 1 };
+    if (filters?.sortBy === "price-high") sortBy = { price: -1 };
+    if (filters?.sortBy === "rating") sortBy = { rating: -1 };
+
+    return await EcomProduct.find(query).sort(sortBy).lean();
   }
 
-  async getAllEcomProducts(): Promise<EcomProduct[]> {
-    return db.select().from(ecomProducts).orderBy(desc(ecomProducts.createdAt));
+  async getAllEcomProducts(): Promise<any[]> {
+    return await EcomProduct.find().lean();
   }
 
-  async getEcomProduct(id: string): Promise<EcomProduct | undefined> {
-    const [product] = await db.select().from(ecomProducts).where(eq(ecomProducts.id, id));
-    return product || undefined;
+  async getEcomProduct(id: string): Promise<any | undefined> {
+    return await EcomProduct.findById(id)
+      .populate("categoryId")
+      .populate("vendorId", "name")
+      .lean();
   }
 
-  async createEcomProduct(product: InsertEcomProduct): Promise<EcomProduct> {
-    const [created] = await db.insert(ecomProducts).values(product).returning();
-    return created;
+  async getEcomProductSuggestions(id: string, limit = 5): Promise<any[]> {
+    const currentProduct = await EcomProduct.findById(id).lean();
+    if (!currentProduct) {
+      return [];
+    }
+
+    const categoryCandidates = await EcomProduct.find({
+      _id: { $ne: currentProduct._id },
+      categoryId: currentProduct.categoryId,
+      isActive: true,
+      isApproved: true,
+      stock: { $gt: 0 },
+    })
+      .sort({ isFeatured: -1, rating: -1, reviewCount: -1, createdAt: -1 })
+      .limit(24)
+      .lean();
+
+    const rankedCategorySuggestions = rankSuggestedProducts(currentProduct, categoryCandidates, limit);
+
+    if (rankedCategorySuggestions.length >= limit) {
+      return rankedCategorySuggestions;
+    }
+
+    const fallbackProducts = await EcomProduct.find({
+      _id: { $ne: currentProduct._id },
+      isActive: true,
+      isApproved: true,
+      stock: { $gt: 0 },
+    })
+      .sort({ isFeatured: -1, rating: -1, reviewCount: -1, createdAt: -1 })
+      .limit(24)
+      .lean();
+
+    return mergeUniqueSuggestions(rankedCategorySuggestions, fallbackProducts, limit);
   }
 
-  async updateEcomProduct(id: string, product: Partial<InsertEcomProduct>): Promise<EcomProduct | undefined> {
-    const [updated] = await db.update(ecomProducts).set(product).where(eq(ecomProducts.id, id)).returning();
-    return updated || undefined;
+  async createEcomProduct(product: InsertEcomProduct): Promise<any> {
+    const newProduct = new EcomProduct(product);
+    return await newProduct.save();
+  }
+
+  async updateEcomProduct(
+    id: string,
+    product: Partial<InsertEcomProduct>
+  ): Promise<any | undefined> {
+    return await EcomProduct.findByIdAndUpdate(id, product, { new: true }).lean();
   }
 
   async deleteEcomProduct(id: string): Promise<void> {
-    await db.delete(ecomProducts).where(eq(ecomProducts.id, id));
+    await EcomProduct.findByIdAndDelete(id);
   }
 
-  async getVendorEcomProducts(vendorId: string): Promise<EcomProduct[]> {
-    return db.select().from(ecomProducts).where(eq(ecomProducts.vendorId, vendorId)).orderBy(desc(ecomProducts.createdAt));
+  async getVendorEcomProducts(vendorId: string): Promise<any[]> {
+    return await EcomProduct.find({ vendorId }).lean();
   }
 
-  // E-Commerce Reviews
-  async getEcomReviews(productId: string): Promise<EcomReviewWithUser[]> {
-    const reviews = await db.select({
-      review: ecomReviews,
-      username: users.username,
-      name: users.name,
-    }).from(ecomReviews)
-      .leftJoin(users, eq(ecomReviews.userId, users.id))
-      .where(eq(ecomReviews.productId, productId))
-      .orderBy(desc(ecomReviews.createdAt));
-    
-    return reviews.map(r => ({
-      ...r.review,
-      username: r.username || undefined,
-      name: r.name || undefined,
-    }));
+  // ==================== E-COMMERCE REVIEWS ====================
+
+  async getEcomReviews(productId: string): Promise<any[]> {
+    const reviews = await EcomReview.find({ productId })
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const userIds = Array.from(new Set(reviews.map((review) => String(review.userId)).filter(Boolean)));
+    const users = userIds.length > 0
+      ? await User.find({ _id: { $in: userIds } }, { name: 1, username: 1 }).lean()
+      : [];
+    const userById = new Map(users.map((user) => [String(user._id), user]));
+
+    return reviews.map((review) => {
+      const user = userById.get(String(review.userId));
+
+      return {
+        ...review,
+        name: user?.name,
+        username: user?.username,
+      };
+    });
   }
 
-  async createEcomReview(review: InsertEcomReview): Promise<EcomReview> {
-    const [created] = await db.insert(ecomReviews).values(review).returning();
-    const allReviews = await db.select({ rating: ecomReviews.rating }).from(ecomReviews).where(eq(ecomReviews.productId, review.productId));
-    const avgRating = allReviews.reduce((sum, r) => sum + r.rating, 0) / allReviews.length;
-    await db.update(ecomProducts).set({
-      rating: avgRating.toFixed(1),
-      reviewCount: allReviews.length,
-    }).where(eq(ecomProducts.id, review.productId));
-    return created;
+  async createEcomReview(review: InsertEcomReview): Promise<any> {
+    const newReview = new EcomReview({
+      _id: generateId("ecom_review"),
+      title: review.title ?? "",
+      images: review.images ?? [],
+      ...review,
+    });
+    const saved = await newReview.save();
+
+    // Update product rating
+    const reviews = await EcomReview.find({ productId: review.productId });
+    const avgRating = reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length;
+    await EcomProduct.findByIdAndUpdate(review.productId, {
+      rating: avgRating,
+      reviewCount: reviews.length,
+    });
+
+    return saved;
   }
 
-  // Seller Profiles
-  async getSellerProfile(userId: string): Promise<SellerProfile | undefined> {
-    const [profile] = await db.select().from(sellerProfiles).where(eq(sellerProfiles.userId, userId));
-    return profile || undefined;
+  // ==================== SELLER PROFILES ====================
+
+  async getSellerProfile(userId: string): Promise<any | undefined> {
+    return await SellerProfile.findOne({ userId }).lean();
   }
 
-  async getSellerProfileById(id: string): Promise<SellerProfile | undefined> {
-    const [profile] = await db.select().from(sellerProfiles).where(eq(sellerProfiles.id, id));
-    return profile || undefined;
+  async getSellerProfileById(id: string): Promise<any | undefined> {
+    return await SellerProfile.findById(id).lean();
   }
 
-  async getAllSellerProfiles(): Promise<(SellerProfile & { username?: string; name?: string })[]> {
-    const profiles = await db.select({
-      profile: sellerProfiles,
-      username: users.username,
-      name: users.name,
-    }).from(sellerProfiles)
-      .leftJoin(users, eq(sellerProfiles.userId, users.id))
-      .orderBy(desc(sellerProfiles.createdAt));
-    
-    return profiles.map(p => ({
-      ...p.profile,
-      username: p.username || undefined,
-      name: p.name || undefined,
-    }));
+  async getAllSellerProfiles(): Promise<any[]> {
+    return await SellerProfile.find()
+      .populate("userId", "username name")
+      .lean();
   }
 
-  async createSellerProfile(profile: InsertSellerProfile): Promise<SellerProfile> {
-    const [created] = await db.insert(sellerProfiles).values(profile).returning();
-    return created;
+  async createSellerProfile(profile: InsertSellerProfile): Promise<any> {
+    const newProfile = new SellerProfile(profile);
+    return await newProfile.save();
   }
 
-  async updateSellerProfile(userId: string, profile: Partial<InsertSellerProfile>): Promise<SellerProfile | undefined> {
-    const [updated] = await db.update(sellerProfiles).set(profile).where(eq(sellerProfiles.userId, userId)).returning();
-    return updated || undefined;
+  async updateSellerProfile(
+    userId: string,
+    profile: Partial<InsertSellerProfile>
+  ): Promise<any | undefined> {
+    return await SellerProfile.findOneAndUpdate({ userId }, profile, {
+      new: true,
+    }).lean();
   }
 
-  // E-Commerce Cart
-  async getEcomCartItems(userId: string): Promise<EcomCartItemWithProduct[]> {
-    const items = await db.select().from(ecomCartItems)
-      .innerJoin(ecomProducts, eq(ecomCartItems.productId, ecomProducts.id))
-      .where(eq(ecomCartItems.userId, userId));
-    
-    return items.map(item => ({
-      ...item.ecom_cart_items,
-      product: item.ecom_products,
-    }));
-  }
+  // ==================== E-COMMERCE CART ====================
 
-  async addToEcomCart(item: InsertEcomCartItem): Promise<EcomCartItem> {
-    const conditions = [
-      eq(ecomCartItems.userId, item.userId),
-      eq(ecomCartItems.productId, item.productId),
-    ];
-    if (item.variant) {
-      conditions.push(eq(ecomCartItems.variant, item.variant));
-    } else {
-      conditions.push(sql`${ecomCartItems.variant} IS NULL`);
+  async getEcomCartItems(userId: string): Promise<any[]> {
+    const items = await EcomCartItem.find({ userId }).lean();
+    if (items.length === 0) {
+      return [];
     }
-    const existing = await db.select().from(ecomCartItems).where(and(...conditions));
-    
-    if (existing.length > 0) {
-      const [updated] = await db.update(ecomCartItems)
-        .set({ quantity: (existing[0].quantity || 1) + (item.quantity || 1) })
-        .where(eq(ecomCartItems.id, existing[0].id))
-        .returning();
-      return updated;
-    }
-    
-    const [created] = await db.insert(ecomCartItems).values(item).returning();
-    return created;
+
+    const products = await EcomProduct.find({
+      _id: { $in: items.map((item) => item.productId) },
+    }).lean();
+    const productsById = new Map(products.map((product) => [product._id, product]));
+
+    return items
+      .map((item) => ({
+        ...item,
+        product: productsById.get(item.productId) ?? null,
+      }))
+      .filter((item) => item.product);
   }
 
-  async updateEcomCartItem(id: string, userId: string, quantity: number): Promise<EcomCartItem | undefined> {
-    const [updated] = await db.update(ecomCartItems)
-      .set({ quantity })
-      .where(and(eq(ecomCartItems.id, id), eq(ecomCartItems.userId, userId)))
-      .returning();
-    return updated || undefined;
+  async addToEcomCart(item: InsertEcomCartItem): Promise<any> {
+    const existing = await EcomCartItem.findOne({
+      userId: item.userId,
+      productId: item.productId,
+      ...(item.selectedVariant && { selectedVariant: item.selectedVariant }),
+    });
+
+    if (existing) {
+      existing.quantity = (existing.quantity || 1) + (item.quantity || 1);
+      return await existing.save();
+    }
+
+    const cartItem = new EcomCartItem({
+      _id: generateId("ecom_cart"),
+      ...item,
+    });
+    return await cartItem.save();
+  }
+
+  async updateEcomCartItem(
+    id: string,
+    userId: string,
+    quantity: number
+  ): Promise<any | undefined> {
+    return await EcomCartItem.findOneAndUpdate(
+      { _id: id, userId },
+      { quantity },
+      { new: true }
+    ).lean();
   }
 
   async removeFromEcomCart(id: string, userId: string): Promise<void> {
-    await db.delete(ecomCartItems).where(and(eq(ecomCartItems.id, id), eq(ecomCartItems.userId, userId)));
+    await EcomCartItem.findOneAndDelete({ _id: id, userId });
   }
 
   async clearEcomCart(userId: string): Promise<void> {
-    await db.delete(ecomCartItems).where(eq(ecomCartItems.userId, userId));
+    await EcomCartItem.deleteMany({ userId });
   }
 
-  // E-Commerce Wishlist
-  async getEcomWishlistItems(userId: string): Promise<EcomWishlistItemWithProduct[]> {
-    const items = await db.select().from(ecomWishlistItems)
-      .innerJoin(ecomProducts, eq(ecomWishlistItems.productId, ecomProducts.id))
-      .where(eq(ecomWishlistItems.userId, userId));
-    
-    return items.map(item => ({
-      ...item.ecom_wishlist_items,
-      product: item.ecom_products,
-    }));
+  // ==================== E-COMMERCE WISHLIST ====================
+
+  async getEcomWishlistItems(userId: string): Promise<any[]> {
+    const items = await EcomWishlistItem.find({ userId }).lean();
+    if (items.length === 0) {
+      return [];
+    }
+
+    const products = await EcomProduct.find({
+      _id: { $in: items.map((item) => item.productId) },
+    }).lean();
+    const productsById = new Map(products.map((product) => [product._id, product]));
+
+    return items
+      .map((item) => ({
+        ...item,
+        product: productsById.get(item.productId) ?? null,
+      }))
+      .filter((item) => item.product);
   }
 
-  async addToEcomWishlist(item: InsertEcomWishlistItem): Promise<EcomWishlistItem> {
-    const existing = await db.select().from(ecomWishlistItems).where(
-      and(eq(ecomWishlistItems.userId, item.userId), eq(ecomWishlistItems.productId, item.productId))
-    );
-    if (existing.length > 0) return existing[0];
-    const [created] = await db.insert(ecomWishlistItems).values(item).returning();
-    return created;
+  async addToEcomWishlist(item: InsertEcomWishlistItem): Promise<any> {
+    const existing = await EcomWishlistItem.findOne({
+      userId: item.userId,
+      productId: item.productId,
+    });
+
+    if (existing) {
+      return existing;
+    }
+
+    const wishlistItem = new EcomWishlistItem({
+      _id: generateId("ecom_wishlist"),
+      ...item,
+    });
+    return await wishlistItem.save();
   }
 
   async removeFromEcomWishlist(userId: string, productId: string): Promise<void> {
-    await db.delete(ecomWishlistItems).where(
-      and(eq(ecomWishlistItems.userId, userId), eq(ecomWishlistItems.productId, productId))
-    );
+    await EcomWishlistItem.findOneAndDelete({ userId, productId });
   }
 
-  // E-Commerce Orders
-  async getEcomOrders(userId: string): Promise<EcomOrder[]> {
-    return db.select().from(ecomOrders).where(eq(ecomOrders.userId, userId)).orderBy(desc(ecomOrders.createdAt));
+  // ==================== E-COMMERCE ORDERS ====================
+
+  async getEcomOrders(userId: string): Promise<any[]> {
+    return await EcomOrder.find({ userId }).sort({ createdAt: -1 }).lean();
   }
 
-  async getAllEcomOrders(): Promise<EcomOrder[]> {
-    return db.select().from(ecomOrders).orderBy(desc(ecomOrders.createdAt));
+  async getAllEcomOrders(): Promise<any[]> {
+    return await EcomOrder.find().sort({ createdAt: -1 }).lean();
   }
 
-  async getVendorEcomOrders(vendorId: string): Promise<EcomOrder[]> {
-    return db.select().from(ecomOrders).where(eq(ecomOrders.vendorId, vendorId)).orderBy(desc(ecomOrders.createdAt));
+  async getVendorEcomOrders(vendorId: string): Promise<any[]> {
+    return await EcomOrder.find({ "itemsByVendor.vendorId": vendorId })
+      .sort({ createdAt: -1 })
+      .lean();
   }
 
-  async getEcomOrder(id: string): Promise<EcomOrder | undefined> {
-    const [order] = await db.select().from(ecomOrders).where(eq(ecomOrders.id, id));
-    return order || undefined;
+  async getEcomOrder(id: string): Promise<any | undefined> {
+    return await EcomOrder.findById(id).lean();
   }
 
-  async createEcomOrder(order: InsertEcomOrder): Promise<EcomOrder> {
+  async createEcomOrder(order: InsertEcomOrder): Promise<any> {
     for (let attempt = 0; attempt < 5; attempt++) {
       try {
-        const orderNumber = 'EC' + this.generateOrderNumber().slice(2);
-        const [created] = await db.insert(ecomOrders).values({ ...order, orderNumber }).returning();
-        return created;
+        const incomingOrder = order as InsertEcomOrder & {
+          _id?: string;
+          paymentId?: string;
+          items: CheckoutEcomOrderItem[];
+          totalAmount: number | string;
+          paymentMethod?: string;
+          paymentStatus?: "pending" | "completed" | "failed";
+        };
+        const productIds = [...new Set(incomingOrder.items.map((item) => item.productId))];
+        const products = productIds.length > 0
+          ? await EcomProduct.find({ _id: { $in: productIds } }).lean()
+          : [];
+        const productById = new Map(products.map((product) => [String(product._id), product]));
+        const normalizedItems = incomingOrder.items.map((item) => ({
+          productId: item.productId,
+          vendorId: item.vendorId || productById.get(item.productId)?.vendorId || "unknown_vendor",
+          name: item.name,
+          price: toPositiveNumber(item.price),
+          quantity: item.quantity,
+          selectedVariant: item.selectedVariant || item.variant,
+        }));
+        const itemsByVendorMap = new Map<string, typeof normalizedItems>();
+        for (const item of normalizedItems) {
+          const vendorItems = itemsByVendorMap.get(item.vendorId) || [];
+          vendorItems.push(item);
+          itemsByVendorMap.set(item.vendorId, vendorItems);
+        }
+        const orderNumber = this.generateOrderNumber();
+        const newOrder = new EcomOrder({
+          _id: incomingOrder._id || generateId("ecom_order"),
+          orderNumber,
+          userId: incomingOrder.userId,
+          items: normalizedItems,
+          itemsByVendor: Array.from(itemsByVendorMap.entries()).map(([vendorId, items]) => ({ vendorId, items })),
+          totalAmount: toPositiveNumber(incomingOrder.totalAmount),
+          deliveryAddress: incomingOrder.deliveryAddress,
+          deliveryLat: typeof incomingOrder.deliveryLat === "number" ? incomingOrder.deliveryLat : 0,
+          deliveryLng: typeof incomingOrder.deliveryLng === "number" ? incomingOrder.deliveryLng : 0,
+          status: incomingOrder.status,
+          paymentMethod: normalizeCheckoutPaymentMethod(incomingOrder.paymentMethod),
+          paymentId: incomingOrder.paymentId,
+          paymentStatus: incomingOrder.paymentStatus || (incomingOrder.paymentId ? "completed" : "pending"),
+          trackingNumber: incomingOrder.trackingNumber,
+          notes: incomingOrder.notes,
+        });
+        return await newOrder.save();
       } catch (err: any) {
-        if (err?.code === '23505' && attempt < 4) continue;
+        if (err.code === 11000 && attempt < 4) continue;
         throw err;
       }
     }
-    throw new Error("Failed to generate unique order number");
   }
 
-  async updateEcomOrderStatus(id: string, status: string): Promise<EcomOrder | undefined> {
-    const [updated] = await db.update(ecomOrders).set({ status }).where(eq(ecomOrders.id, id)).returning();
-    return updated || undefined;
+  async updateEcomOrderStatus(
+    id: string,
+    status: string
+  ): Promise<any | undefined> {
+    return await EcomOrder.findByIdAndUpdate(id, { status }, { new: true }).lean();
   }
 
-  // Seller Analytics
-  async getSellerStats(vendorId: string): Promise<{ totalProducts: number; totalOrders: number; totalRevenue: string; pendingOrders: number }> {
-    const [productCount] = await db.select({ count: count() }).from(ecomProducts).where(eq(ecomProducts.vendorId, vendorId));
-    const [orderCount] = await db.select({ count: count() }).from(ecomOrders).where(eq(ecomOrders.vendorId, vendorId));
-    const [revenue] = await db.select({ total: sum(ecomOrders.totalAmount) }).from(ecomOrders).where(and(eq(ecomOrders.vendorId, vendorId), eq(ecomOrders.status, "delivered")));
-    const [pendingCount] = await db.select({ count: count() }).from(ecomOrders).where(and(eq(ecomOrders.vendorId, vendorId), eq(ecomOrders.status, "pending")));
-    
-    return {
-      totalProducts: productCount.count,
-      totalOrders: orderCount.count,
-      totalRevenue: revenue.total || "0",
-      pendingOrders: pendingCount.count,
-    };
+  // ==================== SELLER ANALYTICS ====================
+
+  async getSellerStats(vendorId: string): Promise<{
+    totalProducts: number;
+    totalOrders: number;
+    totalRevenue: string;
+    pendingOrders: number;
+  }> {
+    const totalProducts = await EcomProduct.countDocuments({ vendorId });
+    const totalOrders = await EcomOrder.countDocuments({
+      "itemsByVendor.vendorId": vendorId,
+    });
+    const pendingOrders = await EcomOrder.countDocuments({
+      "itemsByVendor.vendorId": vendorId,
+      status: "pending",
+    });
+
+    let totalRevenue = "0";
+    const orders = await EcomOrder.find({ "itemsByVendor.vendorId": vendorId });
+    const revenue = orders.reduce((sum, order) => sum + (order.totalAmount || 0), 0);
+    totalRevenue = revenue.toString();
+
+    return { totalProducts, totalOrders, totalRevenue, pendingOrders };
+  }
+
+  // ==================== FOOD SERVICES ====================
+
+  async getFoodRestaurants(): Promise<any[]> {
+    return await FoodRestaurant.find({ isActive: true }).lean();
+  }
+
+  async getFoodRestaurant(id: string): Promise<any | undefined> {
+    return await FoodRestaurant.findById(id).lean();
+  }
+
+  async createFoodRestaurant(restaurant: InsertFoodRestaurant): Promise<any> {
+    const newRestaurant = new FoodRestaurant(restaurant);
+    return await newRestaurant.save();
+  }
+
+  async updateFoodRestaurant(
+    id: string,
+    restaurant: Partial<InsertFoodRestaurant>
+  ): Promise<any | undefined> {
+    return await FoodRestaurant.findByIdAndUpdate(id, restaurant, {
+      new: true,
+    }).lean();
+  }
+
+  async getFoodMenuItems(restaurantId: string): Promise<any[]> {
+    return await FoodMenuItem.find({ restaurantId, isAvailable: true }).lean();
+  }
+
+  async getFoodMenuItem(id: string): Promise<any | undefined> {
+    return await FoodMenuItem.findById(id).lean();
+  }
+
+  async createFoodMenuItem(item: InsertFoodMenuItem): Promise<any> {
+    const newItem = new FoodMenuItem(item);
+    return await newItem.save();
+  }
+
+  async updateFoodMenuItem(
+    id: string,
+    item: Partial<InsertFoodMenuItem>
+  ): Promise<any | undefined> {
+    return await FoodMenuItem.findByIdAndUpdate(id, item, { new: true }).lean();
+  }
+
+  async deleteFoodMenuItem(id: string): Promise<void> {
+    await FoodMenuItem.findByIdAndDelete(id);
+  }
+
+  async getFoodOrders(userId: string): Promise<any[]> {
+    return await FoodOrder.find({ userId }).sort({ createdAt: -1 }).lean();
+  }
+
+  async getFoodOrder(id: string): Promise<any | undefined> {
+    return await FoodOrder.findById(id).populate("restaurantId").lean();
+  }
+
+  async createFoodOrder(order: InsertFoodOrder): Promise<any> {
+    const newOrder = new FoodOrder(order);
+    return await newOrder.save();
+  }
+
+  async updateFoodOrderStatus(id: string, status: string): Promise<any | undefined> {
+    return await FoodOrder.findByIdAndUpdate(id, { status }, { new: true }).lean();
+  }
+
+  // ==================== TAXI SERVICES ====================
+
+  async getTaxiVehicleTypes(): Promise<any[]> {
+    return await TaxiVehicleType.find().lean();
+  }
+
+  async getTaxiVehicleType(id: string): Promise<any | undefined> {
+    return await TaxiVehicleType.findById(id).lean();
+  }
+
+  async createTaxiVehicleType(vehicleType: InsertTaxiVehicleType): Promise<any> {
+    const newType = new TaxiVehicleType(vehicleType);
+    return await newType.save();
+  }
+
+  async getTaxiDrivers(): Promise<any[]> {
+    return await TaxiDriver.find().lean();
+  }
+
+  async getTaxiDriver(userId: string): Promise<any | undefined> {
+    return await TaxiDriver.findOne({ userId }).lean();
+  }
+
+  async createTaxiDriver(driver: InsertTaxiDriver): Promise<any> {
+    const newDriver = new TaxiDriver(driver);
+    return await newDriver.save();
+  }
+
+  async updateTaxiDriver(
+    userId: string,
+    driver: Partial<InsertTaxiDriver>
+  ): Promise<any | undefined> {
+    return await TaxiDriver.findOneAndUpdate({ userId }, driver, {
+      new: true,
+    }).lean();
+  }
+
+  async updateTaxiDriverLocation(
+    userId: string,
+    lat: number,
+    lng: number
+  ): Promise<void> {
+    await TaxiDriver.findOneAndUpdate({ userId }, { currentLat: lat, currentLng: lng });
+  }
+
+  async getTaxiRides(userId: string): Promise<any[]> {
+    return await TaxiRide.find({ userId }).sort({ createdAt: -1 }).lean();
+  }
+
+  async getTaxiRide(id: string): Promise<any | undefined> {
+    return await TaxiRide.findById(id).lean();
+  }
+
+  async createTaxiRide(ride: InsertTaxiRide): Promise<any> {
+    const newRide = new TaxiRide(ride);
+    return await newRide.save();
+  }
+
+  async updateTaxiRideStatus(id: string, status: string): Promise<any | undefined> {
+    return await TaxiRide.findByIdAndUpdate(id, { status }, { new: true }).lean();
+  }
+
+  async assignTaxiRide(rideId: string, driverId: string): Promise<any | undefined> {
+    const driver = await TaxiDriver.findById(driverId);
+    return await TaxiRide.findByIdAndUpdate(
+      rideId,
+      {
+        driverId,
+        driverName: driver?.name,
+        driverPhone: driver?.phone,
+        vehicleNumber: driver?.vehicleNumber,
+      },
+      { new: true }
+    ).lean();
+  }
+
+  // ==================== HOTEL SERVICES ====================
+
+  async getHotels(): Promise<any[]> {
+    return await Hotel.find({ isActive: true }).lean();
+  }
+
+  async getHotel(id: string): Promise<any | undefined> {
+    return await Hotel.findById(id).lean();
+  }
+
+  async createHotel(hotel: InsertHotel): Promise<any> {
+    const newHotel = new Hotel(hotel);
+    return await newHotel.save();
+  }
+
+  async getHotelRooms(hotelId: string): Promise<any[]> {
+    return await HotelRoom.find({ hotelId, isAvailable: true }).lean();
+  }
+
+  async getHotelRoom(id: string): Promise<any | undefined> {
+    return await HotelRoom.findById(id).lean();
+  }
+
+  async createHotelRoom(room: InsertHotelRoom): Promise<any> {
+    const newRoom = new HotelRoom(room);
+    return await newRoom.save();
+  }
+
+  async getHotelBookings(userId: string): Promise<any[]> {
+    return await HotelBooking.find({ userId }).sort({ createdAt: -1 }).lean();
+  }
+
+  async getHotelBooking(id: string): Promise<any | undefined> {
+    return await HotelBooking.findById(id)
+      .populate("hotelId")
+      .populate("roomId")
+      .lean();
+  }
+
+  async createHotelBooking(booking: InsertHotelBooking): Promise<any> {
+    const newBooking = new HotelBooking(booking);
+    return await newBooking.save();
+  }
+
+  async updateHotelBookingStatus(
+    id: string,
+    status: string
+  ): Promise<any | undefined> {
+    return await HotelBooking.findByIdAndUpdate(id, { status }, { new: true }).lean();
+  }
+
+  // ==================== MOVING SERVICES ====================
+
+  async getMovingVehicleTypes(): Promise<any[]> {
+    return await MovingVehicleType.find().lean();
+  }
+
+  async getMovingVehicleType(id: string): Promise<any | undefined> {
+    return await MovingVehicleType.findById(id).lean();
+  }
+
+  async createMovingVehicleType(vehicleType: InsertMovingVehicleType): Promise<any> {
+    const newType = new MovingVehicleType(vehicleType);
+    return await newType.save();
+  }
+
+  async getMovingDrivers(): Promise<any[]> {
+    return await MovingDriver.find({ isAvailable: true }).lean();
+  }
+
+  async getMovingDriver(userId: string): Promise<any | undefined> {
+    return await MovingDriver.findOne({ userId }).lean();
+  }
+
+  async createMovingDriver(driver: InsertMovingDriver): Promise<any> {
+    const newDriver = new MovingDriver(driver);
+    return await newDriver.save();
+  }
+
+  async getMovingBookings(userId: string): Promise<any[]> {
+    return await MovingBooking.find({ userId }).sort({ createdAt: -1 }).lean();
+  }
+
+  async getMovingBooking(id: string): Promise<any | undefined> {
+    return await MovingBooking.findById(id).lean();
+  }
+
+  async createMovingBooking(booking: InsertMovingBooking): Promise<any> {
+    const newBooking = new MovingBooking(booking);
+    return await newBooking.save();
+  }
+
+  async updateMovingBookingStatus(
+    id: string,
+    status: string
+  ): Promise<any | undefined> {
+    return await MovingBooking.findByIdAndUpdate(id, { status }, { new: true }).lean();
+  }
+
+  // ==================== CITY SERVICES ====================
+
+  async getCityServiceCategories(): Promise<any[]> {
+    return await CityServiceCategory.find().lean();
+  }
+
+  async getCityServiceCategory(id: string): Promise<any | undefined> {
+    return await CityServiceCategory.findById(id).lean();
+  }
+
+  async createCityServiceCategory(
+    category: InsertCityServiceCategory
+  ): Promise<any> {
+    const newCategory = new CityServiceCategory(category);
+    return await newCategory.save();
+  }
+
+  async getCityServices(): Promise<any[]> {
+    return await CityService.find({ isActive: true }).lean();
+  }
+
+  async getCityService(id: string): Promise<any | undefined> {
+    return await CityService.findById(id).lean();
+  }
+
+  async createCityService(service: InsertCityService): Promise<any> {
+    const newService = new CityService(service);
+    return await newService.save();
+  }
+
+  async getCityServiceProviders(): Promise<any[]> {
+    return await CityServiceProvider.find({ isAvailable: true }).lean();
+  }
+
+  async getCityServiceProvider(userId: string): Promise<any | undefined> {
+    return await CityServiceProvider.findOne({ userId }).lean();
+  }
+
+  async createCityServiceProvider(provider: InsertCityServiceProvider): Promise<any> {
+    const newProvider = new CityServiceProvider(provider);
+    return await newProvider.save();
+  }
+
+  async getCityServiceBookings(userId: string): Promise<any[]> {
+    return await CityServiceBooking.find({ userId })
+      .sort({ createdAt: -1 })
+      .lean();
+  }
+
+  async getCityServiceBooking(id: string): Promise<any | undefined> {
+    return await CityServiceBooking.findById(id).lean();
+  }
+
+  async createCityServiceBooking(booking: InsertCityServiceBooking): Promise<any> {
+    const newBooking = new CityServiceBooking(booking);
+    return await newBooking.save();
+  }
+
+  async updateCityServiceBookingStatus(
+    id: string,
+    status: string
+  ): Promise<any | undefined> {
+    return await CityServiceBooking.findByIdAndUpdate(id, { status }, {
+      new: true,
+    }).lean();
   }
 }
 
+// Export storage instance
 export const storage = new DatabaseStorage();

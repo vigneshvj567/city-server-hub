@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useLocation } from "wouter";
-import { ChevronLeft, Car, Star, Loader2, Bike, Navigation } from "lucide-react";
+import { CalendarClock, ChevronLeft, Car, Star, Loader2, Bike, Navigation } from "lucide-react";
 import { BottomNav } from "@/components/BottomNav";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -11,13 +11,15 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { useAuth } from "@/hooks/use-auth";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { formatScheduledLabel, getRideCountdown } from "@/lib/taxi-scheduling";
 import type { TaxiRide } from "@shared/schema";
 
-type FilterTab = "all" | "completed" | "cancelled";
+type FilterTab = "all" | "scheduled" | "active" | "completed" | "cancelled";
 
 function getStatusBadgeClasses(status: string) {
   switch (status) {
     case "searching":
+    case "scheduled":
     case "driver_assigned":
     case "arriving":
     case "in_ride":
@@ -36,7 +38,7 @@ function formatStatus(status: string) {
 }
 
 function getVehicleIcon(vehicleTypeId?: string | null) {
-  if (vehicleTypeId === "bike") return Bike;
+  if (vehicleTypeId?.toLowerCase().includes("bike")) return Bike;
   return Car;
 }
 
@@ -59,9 +61,28 @@ function RideCard({ ride }: { ride: TaxiRide }) {
     },
   });
 
+  const cancelMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("PUT", `/api/rides/cancel/${ride.id}`);
+      return await res.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/taxi/rides"] });
+      toast({ title: "Ride Cancelled", description: "Your scheduled ride has been cancelled." });
+    },
+    onError: (error: Error) => {
+      toast({ title: "Error", description: error.message, variant: "destructive" });
+    },
+  });
+
   const isActive = ride.status !== "completed" && ride.status !== "cancelled";
   const canRate = ride.status === "completed" && !ride.rating;
-  const VehicleIcon = getVehicleIcon(ride.vehicleTypeId);
+  const isScheduledRide = ride.rideMode === "scheduled";
+  const VehicleIcon = getVehicleIcon(ride.vehicleType);
+  const scheduleLabel = isScheduledRide ? formatScheduledLabel(ride.scheduledDateTime) : null;
+  const countdownLabel = isScheduledRide && ride.status !== "cancelled" && ride.status !== "completed"
+    ? getRideCountdown(ride.scheduledDateTime)
+    : null;
 
   return (
     <Card
@@ -70,24 +91,29 @@ function RideCard({ ride }: { ride: TaxiRide }) {
     >
       <div className="flex items-start justify-between gap-2 mb-3 flex-wrap">
         <div className="flex flex-col gap-1">
-          {ride.createdAt && (
+          {(isScheduledRide ? ride.scheduledDateTime : ride.createdAt) && (
             <span className="text-xs font-medium text-muted-foreground" data-testid={`text-ride-date-${ride.id}`}>
-              {new Date(ride.createdAt).toLocaleDateString("en-IN", {
+              {isScheduledRide ? "Scheduled pickup" : "Booked on"}
+            </span>
+          )}
+          {(isScheduledRide ? ride.scheduledDateTime : ride.createdAt) && (
+            <span className="text-xs text-muted-foreground">
+              {isScheduledRide ? scheduleLabel : new Date(ride.createdAt).toLocaleString("en-IN", {
                 weekday: "short",
                 day: "numeric",
                 month: "short",
                 year: "numeric",
-              })}
-            </span>
-          )}
-          {ride.createdAt && (
-            <span className="text-xs text-muted-foreground">
-              {new Date(ride.createdAt).toLocaleTimeString("en-IN", {
                 hour: "2-digit",
                 minute: "2-digit",
               })}
             </span>
           )}
+          {countdownLabel ? (
+            <span className="inline-flex w-fit items-center gap-1 rounded-full bg-sky-100 px-2 py-1 text-[11px] font-medium text-sky-700 dark:bg-sky-950/40 dark:text-sky-300">
+              <CalendarClock className="h-3 w-3" />
+              {countdownLabel}
+            </span>
+          ) : null}
         </div>
         <Badge className={`${getStatusBadgeClasses(ride.status || "searching")} border-transparent text-[10px]`}>
           {formatStatus(ride.status || "searching")}
@@ -109,10 +135,10 @@ function RideCard({ ride }: { ride: TaxiRide }) {
       <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
         <div className="flex items-center gap-2">
           <VehicleIcon className="h-4 w-4 text-muted-foreground" />
-          <span className="text-xs text-muted-foreground capitalize">{ride.vehicleTypeId || "Cab"}</span>
+          <span className="text-xs text-muted-foreground capitalize">{ride.vehicleType || "Cab"}</span>
         </div>
         <p className="font-bold text-base text-foreground" data-testid={`text-ride-fare-${ride.id}`}>
-          ₹{ride.actualFare ? parseFloat(ride.actualFare).toFixed(0) : ride.estimatedFare ? parseFloat(ride.estimatedFare).toFixed(0) : "--"}
+          ₹{typeof ride.fare === "number" ? ride.fare.toFixed(0) : "--"}
         </p>
       </div>
 
@@ -177,9 +203,20 @@ function RideCard({ ride }: { ride: TaxiRide }) {
             data-testid={`button-track-${ride.id}`}
           >
             <Navigation className="h-3.5 w-3.5 mr-1" />
-            Track Ride
+            {isScheduledRide ? "View Ride" : "Track Ride"}
           </Button>
         )}
+        {isScheduledRide && ride.status !== "cancelled" && ride.status !== "completed" ? (
+          <Button
+            size="sm"
+            onClick={() => cancelMutation.mutate()}
+            type="button"
+            variant="outline"
+          >
+            {cancelMutation.isPending ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : null}
+            Cancel Schedule
+          </Button>
+        ) : null}
         {ride.status === "completed" && (
           <Button
             size="sm"
@@ -207,6 +244,8 @@ export default function TaxiRidesPage() {
 
   const filteredRides = rides.filter((ride) => {
     if (activeTab === "all") return true;
+    if (activeTab === "scheduled") return ride.rideMode === "scheduled" && ride.status !== "cancelled";
+    if (activeTab === "active") return ride.status !== "completed" && ride.status !== "cancelled" && ride.rideMode !== "scheduled";
     if (activeTab === "completed") return ride.status === "completed";
     if (activeTab === "cancelled") return ride.status === "cancelled";
     return true;
@@ -214,6 +253,8 @@ export default function TaxiRidesPage() {
 
   const tabs: { key: FilterTab; label: string }[] = [
     { key: "all", label: "All" },
+    { key: "scheduled", label: "Scheduled" },
+    { key: "active", label: "Active" },
     { key: "completed", label: "Completed" },
     { key: "cancelled", label: "Cancelled" },
   ];

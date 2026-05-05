@@ -1,0 +1,16 @@
+<svg width="64" height="64" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bike-body" x1="16" y1="16" x2="52" y2="48" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0F766E" />
+      <stop offset="1" stop-color="#14B8A6" />
+    </linearGradient>
+  </defs>
+  <circle cx="17" cy="44" r="9" stroke="#0F172A" stroke-width="4"/>
+  <circle cx="47" cy="44" r="9" stroke="#0F172A" stroke-width="4"/>
+  <path d="M19 44H28L35 29H28.5" stroke="#0F172A" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M35 29L43 44H47" stroke="#0F172A" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M28 29L36 20H44" stroke="url(#bike-body)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M36 20L31 33H43" stroke="url(#bike-body)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="40" y="17" width="10" height="4" rx="2" fill="#14B8A6"/>
+  <rect x="22" y="25" width="8" height="4" rx="2" fill="#2DD4BF"/>
+</svg>

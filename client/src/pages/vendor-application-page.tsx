@@ -42,7 +42,7 @@ import {
 } from "@/components/ui/select";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
-import { insertVendorApplicationSchema } from "@shared/schema";
+import { insertVendorApplicationSchema } from "@shared/client-schemas";
 import cityBellLogo from "@assets/citybells-logo_1769903304782.png";
 
 const formSchema = insertVendorApplicationSchema.extend({

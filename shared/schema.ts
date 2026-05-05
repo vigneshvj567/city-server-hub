@@ -1,775 +1,2418 @@
-import { sql, relations } from "drizzle-orm";
-import { pgTable, text, varchar, integer, boolean, decimal, timestamp, jsonb } from "drizzle-orm/pg-core";
-import { createInsertSchema } from "drizzle-zod";
+﻿import mongoose, { Schema } from "mongoose";
 import { z } from "zod";
 
-// Users table
-export const users = pgTable("users", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  username: text("username").notNull().unique(),
-  password: text("password").notNull(),
-  name: text("name"),
-  email: text("email"),
-  phone: text("phone"),
-  loginPin: text("login_pin"),
-  address: text("address"),
-  isAdmin: boolean("is_admin").default(false),
-  isVendor: boolean("is_vendor").default(false),
-  partnerType: text("partner_type"),
+// ==================== ENUMS ====================
+export enum UserRole {
+  CUSTOMER = "customer",
+  VENDOR = "vendor",
+  DRIVER = "driver",
+  ADMIN = "admin",
+}
+
+export enum OrderStatus {
+  PENDING = "pending",
+  CONFIRMED = "confirmed",
+  PROCESSING = "processing",
+  IN_TRANSIT = "in_transit",
+  DELIVERED = "delivered",
+  CANCELLED = "cancelled",
+}
+
+export enum PaymentMethod {
+  CASH = "cash",
+  CARD = "card",
+  WALLET = "wallet",
+  UPI = "upi",
+  COD = "cod",
+  ONLINE = "online",
+  RAZORPAY = "razorpay",
+}
+
+export const taxiRideStatuses = ["searching", "scheduled", "driver_assigned", "arriving", "in_ride", "completed", "cancelled"] as const;
+export type TaxiRideStatus = (typeof taxiRideStatuses)[number];
+export const taxiRideModes = ["now", "scheduled"] as const;
+export type TaxiRideMode = (typeof taxiRideModes)[number];
+export const driverVerificationStatuses = ["pending", "approved", "rejected"] as const;
+export type DriverVerificationStatus = (typeof driverVerificationStatuses)[number];
+export const safetyNotificationSeverities = ["info", "success", "warning", "critical"] as const;
+export type SafetyNotificationSeverity = (typeof safetyNotificationSeverities)[number];
+export const safetyNotificationTypes = [
+  "driver_arrived",
+  "ride_started",
+  "ride_completed",
+  "location_shared",
+  "route_deviation",
+  "sos_triggered",
+  "otp_verified",
+  "audio_recording",
+] as const;
+export type SafetyNotificationType = (typeof safetyNotificationTypes)[number];
+export const audioRecordingStatuses = ["disabled", "ready", "recording", "stopped"] as const;
+export type AudioRecordingStatus = (typeof audioRecordingStatuses)[number];
+
+// ==================== UTILITY FUNCTIONS ====================
+export function generateId(prefix: string): string {
+  const timestamp = Date.now().toString(36);
+  const randomHash = Math.random().toString(36).substring(2, 8);
+  return `${prefix}_${timestamp}_${randomHash}`;
+}
+
+// ==================== USER INTERFACES ====================
+export interface IUser {
+  _id: string;
+  username: string;
+  email: string;
+  phone: string;
+  password: string;
+  name: string;
+  role: UserRole;
+  avatar?: string;
+  loginPin?: string;
+  referralCode?: string;
+  emergencyContactsEncrypted?: string;
+  walletBalance: number;
+  isActive: boolean;
+  isVerified: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IAddress {
+  _id: string;
+  userId: string;
+  label: string;
+  fullAddress: string;
+  lat: number;
+  lng: number;
+  city: string;
+  state: string;
+  postalCode: string;
+  isDefault: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IDeliveryHub {
+  _id: string;
+  state: string;
+  city: string;
+  pincode: string;
+  active: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IEmergencyContact {
+  id: string;
+  name: string;
+  phone: string;
+  email?: string;
+  relationship: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface ISafetyNotification {
+  type: SafetyNotificationType;
+  title: string;
+  message: string;
+  severity: SafetyNotificationSeverity;
+  createdAt: Date;
+  readAt?: Date;
+  metadata?: Record<string, string>;
+}
+
+export interface IRoutePoint {
+  lat: number;
+  lng: number;
+}
+
+// ==================== GROCERY SERVICE INTERFACES ====================
+export interface ICategory {
+  _id: string;
+  name: string;
+  description: string;
+  image: string;
+  icon?: string;
+  isActive: boolean;
+  sortOrder: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IProduct {
+  _id: string;
+  categoryId: string;
+  name: string;
+  description: string;
+  price: number;
+  basePrice?: number;
+  originalPrice?: number;
+  discountPercent?: number;
+  discountPrice?: number;
+  image: string;
+  images?: string[];
+  stock: number;
+  currentStock?: number;
+  unit: string;
+  rating: number;
+  reviewCount: number;
+  vendor?: string;
+  demandCount?: number;
+  lastUpdated?: Date;
+  isActive: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IPriceChangeLog {
+  _id: string;
+  productId: string;
+  location?: string;
+  eventCode?: string;
+  basePrice: number;
+  finalPrice: number;
+  percentageChange: number;
+  demandCount: number;
+  currentStock: number;
+  adjustments: Array<{
+    rule: string;
+    label: string;
+    percentage: number;
+    amount: number;
+  }>;
+  createdAt: Date;
+}
+
+export interface ICartItem {
+  _id: string;
+  userId: string;
+  productId: string;
+  quantity: number;
+  variant?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IWishlistItem {
+  _id: string;
+  userId: string;
+  productId: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IOrderItem {
+  productId: string;
+  name: string;
+  price: number;
+  quantity: number;
+  unit: string;
+}
+
+export interface IOrder {
+  _id: string;
+  orderNumber: string;
+  userId: string;
+  items: IOrderItem[];
+  totalAmount: number;
+  deliveryAddress: string;
+  deliveryLat: number;
+  deliveryLng: number;
+  deliverySlot?: string;
+  status: OrderStatus;
+  paymentMethod: PaymentMethod;
+  paymentId?: string;
+  paymentStatus: "pending" | "completed" | "failed";
+  notes?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IBanner {
+  _id: string;
+  title: string;
+  description?: string;
+  image: string;
+  link?: string;
+  isActive: boolean;
+  sortOrder: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IService {
+  _id: string;
+  name: string;
+  isActive: boolean;
+  sortOrder: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface ICategoryAd {
+  _id: string;
+  categoryId: string;
+  image: string;
+  link?: string;
+  isActive: boolean;
+  sortOrder: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+// ==================== SUPPORT INTERFACES ====================
+export interface ISupportTicket {
+  _id: string;
+  userId: string;
+  subject: string;
+  description: string;
+  status: "open" | "in_progress" | "resolved" | "closed";
+  priority: "low" | "medium" | "high";
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface ITicketMessage {
+  _id: string;
+  ticketId: string;
+  senderId: string;
+  message: string;
+  attachments?: string[];
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+// ==================== VENDOR INTERFACES ====================
+export interface IVendorApplication {
+  _id: string;
+  userId: string;
+  businessName: string;
+  businessRegistration: string;
+  businessCategory: string;
+  description: string;
+  phone: string;
+  email: string;
+  address: string;
+  lat: number;
+  lng: number;
+  documents: string[];
+  status: "pending" | "approved" | "rejected";
+  adminNote?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+// ==================== E-COMMERCE INTERFACES ====================
+export interface IEcomCategory {
+  _id: string;
+  name: string;
+  description: string;
+  image: string;
+  icon?: string;
+  parentId?: string;
+  isActive: boolean;
+  sortOrder: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IEcomProduct {
+  _id: string;
+  categoryId: string;
+  vendorId: string;
+  name: string;
+  description: string;
+  price: number;
+  discountPrice?: number;
+  image: string;
+  images?: string[];
+  brand?: string;
+  stock: number;
+  rating: number;
+  reviewCount: number;
+  specifications?: Record<string, string>;
+  variants?: Array<{ name: string; value: string; priceModifier?: number }>;
+  isFeatured: boolean;
+  isActive: boolean;
+  isApproved: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IEcomReview {
+  _id: string;
+  productId: string;
+  userId: string;
+  rating: number;
+  title: string;
+  comment: string;
+  images?: string[];
+  verified: boolean;
+  helpfulCount: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IEcomCartItem {
+  _id: string;
+  userId: string;
+  productId: string;
+  quantity: number;
+  selectedVariant?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IEcomWishlistItem {
+  _id: string;
+  userId: string;
+  productId: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IEcomOrderItem {
+  productId: string;
+  vendorId: string;
+  name: string;
+  price: number;
+  quantity: number;
+  selectedVariant?: string;
+}
+
+export interface IEcomOrder {
+  _id: string;
+  orderNumber: string;
+  userId: string;
+  items: IEcomOrderItem[];
+  itemsByVendor: Array<{ vendorId: string; items: IEcomOrderItem[] }>;
+  totalAmount: number;
+  deliveryAddress: string;
+  deliveryLat: number;
+  deliveryLng: number;
+  status: OrderStatus;
+  paymentMethod: PaymentMethod;
+  paymentId?: string;
+  paymentStatus: "pending" | "completed" | "failed";
+  trackingNumber?: string;
+  notes?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface ISellerProfile {
+  _id: string;
+  userId: string;
+  storeName: string;
+  storeDescription: string;
+  storeImage: string;
+  bannerImage?: string;
+  phone: string;
+  email: string;
+  address: string;
+  lat: number;
+  lng: number;
+  rating: number;
+  reviewCount: number;
+  totalSales: number;
+  isVerified: boolean;
+  verificationDocuments?: string[];
+  bankDetails?: {
+    accountName: string;
+    accountNumber: string;
+    bankName: string;
+    ifscCode: string;
+  };
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+// ==================== FOOD DELIVERY INTERFACES ====================
+export interface IFoodRestaurant {
+  _id: string;
+  name: string;
+  description: string;
+  cuisineTypes: string[];
+  image: string;
+  rating: number;
+  reviewCount: number;
+  deliveryTime: number;
+  deliveryFee: number;
+  minOrderValue: number;
+  address: string;
+  lat: number;
+  lng: number;
+  phone: string;
+  openingTime: string;
+  closingTime: string;
+  isActive: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IFoodMenuItem {
+  _id: string;
+  restaurantId: string;
+  name: string;
+  description: string;
+  price: number;
+  category: string;
+  image: string;
+  isVegetarian: boolean;
+  isSpicy: boolean;
+  calories?: number;
+  rating: number;
+  reviewCount: number;
+  isAvailable: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IFoodReview {
+  _id: string;
+  foodId: string;
+  restaurantId: string;
+  userId: string;
+  rating: number;
+  comment: string;
+  verified: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IFoodOrder {
+  _id: string;
+  orderNumber: string;
+  userId: string;
+  restaurantId: string;
+  items: Array<{ itemId: string; name: string; price: number; quantity: number }>;
+  totalAmount: number;
+  deliveryAddress: string;
+  deliveryLat: number;
+  deliveryLng: number;
+  status: OrderStatus;
+  paymentMethod: PaymentMethod;
+  paymentStatus: "pending" | "completed" | "failed";
+  estimatedDeliveryTime: number;
+  notes?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+// ==================== TAXI SERVICE INTERFACES ====================
+export interface ITaxiVehicleType {
+  _id: string;
+  name: string;
+  description: string;
+  capacity: number;
+  baseFare: number;
+  pricePerKm: number;
+  pricePerMinute: number;
+  image: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface ITaxiDriver {
+  _id: string;
+  userId: string;
+  name: string;
+  phone: string;
+  email: string;
+  photoUrl?: string;
+  vehicleType: string;
+  vehicleNumber: string;
+  licenseNumber: string;
+  rating: number;
+  reviewCount: number;
+  currentLat: number;
+  currentLng: number;
+  isActive: boolean;
+  isApproved: boolean;
+  verificationStatus: DriverVerificationStatus;
+  verificationBadgeLabel?: string;
+  verifiedAt?: Date;
+  backgroundCheckCompleted: boolean;
+  documentsApproved: boolean;
+  rejectionReason?: string;
+  totalRides: number;
+  totalEarnings: number;
+  documents: string[];
+  createdAt: Date;
+  updatedAt: Date;
+  isBusy: boolean;
+}
+
+export interface ITaxiRide {
+  _id: string;
+  orderNumber: string;
+  userId: string;
+  driverId?: string;
+  driverName?: string;
+  driverPhone?: string;
+  vehicleNumber?: string;
+  vehicleType: string;
+  pickupLat: number;
+  pickupLng: number;
+  dropLat: number;
+  dropLng: number;
+  pickupAddress: string;
+  dropAddress: string;
+  fare: number;
+  rideMode: TaxiRideMode;
+  scheduledDateTime?: Date;
+  status: TaxiRideStatus;
+  trackingToken?: string;
+  publicTrackingEnabled: boolean;
+  rideOtpEncrypted?: string;
+  rideOtpVerifiedAt?: Date;
+  rideOtpAttempts: number;
+  paymentMethod: PaymentMethod;
+  paymentStatus: "pending" | "completed" | "failed";
+  duration?: number;
+  distance?: number;
+  routeGeometry?: IRoutePoint[];
+  driverCurrentLat?: number;
+  driverCurrentLng?: number;
+  driverLastLocationUpdatedAt?: Date;
+  routeDeviationThresholdMeters: number;
+  lastRouteDeviationMeters?: number;
+  lastRouteDeviationAt?: Date;
+  emergencyAlertAt?: Date;
+  emergencyAlertMessage?: string;
+  safetyNotifications: ISafetyNotification[];
+  audioRecordingEnabled: boolean;
+  audioRecordingStatus: AudioRecordingStatus;
+  rating?: number;
+  notes?: string;
+  reminderSentAt?: Date;
+  assignedAt?: Date;
+  cancelledAt?: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+// ==================== HOTEL SERVICE INTERFACES ====================
+export interface IHotel {
+  _id: string;
+  name: string;
+  description: string;
+  image: string;
+  images?: string[];
+  address: string;
+  lat: number;
+  lng: number;
+  city: string;
+  rating: number;
+  reviewCount: number;
+  amenities: string[];
+  propertyType: string;
+  starRating: number;
+  priceRange: string;
+  phone: string;
+  email: string;
+  website?: string;
+  checkInTime?: string;
+  checkOutTime?: string;
+  managerId?: string | null;
+  isActive: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IHotelRoom {
+  _id: string;
+  hotelId: string;
+  name?: string;
+  type?: string;
+  roomNumber: string;
+  roomType: string;
+  description: string;
+  price: number;
+  discountPrice?: number;
+  capacity: number;
+  maxGuests?: number;
+  amenities: string[];
+  images: string[];
+  totalRooms?: number;
+  availableRooms?: number;
+  isAvailable: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IHotelBooking {
+  _id: string;
+  orderNumber: string;
+  userId: string;
+  hotelId: string;
+  roomId: string;
+  checkInDate: Date;
+  checkOutDate: Date;
+  numberOfNights: number;
+  totalAmount: number;
+  status: OrderStatus;
+  paymentMethod: PaymentMethod;
+  paymentStatus: "pending" | "completed" | "failed";
+  guestName: string;
+  guestPhone: string;
+  specialRequests?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+// ==================== MOVING SERVICE INTERFACES ====================
+export interface IMovingVehicleType {
+  _id: string;
+  name: string;
+  description: string;
+  capacity: string;
+  baseFare: number;
+  pricePerKm: number;
+  image: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IMovingDriver {
+  _id: string;
+  userId: string;
+  name: string;
+  phone: string;
+  email: string;
+  vehicleType: string;
+  vehicleNumber: string;
+  licenseNumber: string;
+  rating: number;
+  reviewCount: number;
+  isActive: boolean;
+  isAvailable: boolean;
+  isApproved: boolean;
+  totalMoves: number;
+  totalEarnings: number;
+  experience: number;
+  documents: string[];
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IMovingBooking {
+  _id: string;
+  orderNumber: string;
+  userId: string;
+  driverId?: string;
+  vehicleType: string;
+  pickupAddress: string;
+  pickupLat: number;
+  pickupLng: number;
+  dropAddress: string;
+  dropLat: number;
+  dropLng: number;
+  distance: number;
+  totalAmount: number;
+  status: OrderStatus;
+  paymentMethod: PaymentMethod;
+  paymentStatus: "pending" | "completed" | "failed";
+  movingDate: Date;
+  numberOfHelpers: number;
+  itemsDescription: string;
+  notes?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+// ==================== CITY SERVICES INTERFACES ====================
+export interface ICityServiceCategory {
+  _id: string;
+  name: string;
+  description: string;
+  image: string;
+  icon?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface ICityService {
+  _id: string;
+  categoryId: string;
+  name: string;
+  description: string;
+  image: string;
+  price: number;
+  duration: number;
+  rating: number;
+  reviewCount: number;
+  isActive: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface ICityServiceProvider {
+  _id: string;
+  userId: string;
+  name: string;
+  phone: string;
+  email: string;
+  servicesOffered: string[];
+  bio: string;
+  rating: number;
+  reviewCount: number;
+  hourlyRate: number;
+  isVerified: boolean;
+  isAvailable: boolean;
+  experience: number;
+  documents: string[];
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface ICityServiceBooking {
+  _id: string;
+  orderNumber: string;
+  userId: string;
+  providerId?: string;
+  serviceId: string;
+  serviceName: string;
+  location: string;
+  lat: number;
+  lng: number;
+  bookingDate: Date;
+  bookingTime: string;
+  duration: number;
+  totalAmount: number;
+  status: OrderStatus;
+  paymentMethod: PaymentMethod;
+  paymentStatus: "pending" | "completed" | "failed";
+  notes?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+// ==================== TYPE ALIASES ====================
+export type User = IUser;
+export type EmergencyContact = IEmergencyContact;
+export type SafetyNotification = ISafetyNotification;
+export type RoutePoint = IRoutePoint;
+export type Address = IAddress;
+export type DeliveryHub = IDeliveryHub;
+export type Category = ICategory;
+export type Product = IProduct;
+export type ProductPriceChangeLog = IPriceChangeLog;
+export type CartItem = ICartItem;
+export type WishlistItem = IWishlistItem;
+export type Order = IOrder;
+export type Banner = IBanner;
+export type Service = IService;
+export type CategoryAd = ICategoryAd;
+export type SupportTicket = ISupportTicket;
+export type TicketMessage = ITicketMessage;
+export type VendorApplication = IVendorApplication;
+export type EcomCategory = IEcomCategory;
+export type EcomProduct = IEcomProduct;
+export type EcomReview = IEcomReview;
+export type EcomReviewWithUser = IEcomReview & {
+  id?: string;
+  name?: string;
+  username?: string;
+};
+export type EcomReviewSummary = {
+  averageRating: number;
+  totalReviews: number;
+  reviews: EcomReviewWithUser[];
+};
+export type EcomCartItem = IEcomCartItem;
+export type EcomWishlistItem = IEcomWishlistItem;
+export type EcomOrder = IEcomOrder;
+export type SellerProfile = ISellerProfile;
+export type FoodRestaurant = IFoodRestaurant;
+export type FoodMenuItem = IFoodMenuItem;
+export type FoodReview = IFoodReview;
+export type FoodReviewWithUser = IFoodReview & {
+  id?: string;
+  name?: string;
+  username?: string;
+  avatar?: string;
+};
+export type FoodReviewBreakdown = {
+  rating: number;
+  count: number;
+  percentage: number;
+};
+export type FoodReviewSummary = {
+  averageRating: number;
+  totalReviews: number;
+  breakdown: FoodReviewBreakdown[];
+  reviews: FoodReviewWithUser[];
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  hasMore: boolean;
+  viewerReview: FoodReviewWithUser | null;
+};
+export type FoodOrder = IFoodOrder;
+export type TaxiVehicleType = ITaxiVehicleType;
+export type TaxiDriver = ITaxiDriver;
+export type TaxiRide = ITaxiRide;
+export type Hotel = IHotel;
+export type HotelRoom = IHotelRoom;
+export type HotelBooking = IHotelBooking;
+export type MovingVehicleType = IMovingVehicleType;
+export type MovingDriver = IMovingDriver;
+export type MovingBooking = IMovingBooking;
+export type CityServiceCategory = ICityServiceCategory;
+export type CityService = ICityService;
+export type CityServiceProvider = ICityServiceProvider;
+export type CityServiceBooking = ICityServiceBooking;
+
+// ==================== COMPOSITE EXPORT TYPES ====================
+export type OrderItem = IOrderItem;
+export type EcomOrderItem = IEcomOrderItem;
+export type CartItemWithProduct = ICartItem & { productInfo?: IProduct };
+export type EcomCartItemWithProduct = IEcomCartItem & { productInfo?: IEcomProduct };
+
+// ==================== MONGODB SCHEMAS ====================
+const routePointSchema = new Schema<IRoutePoint>({
+  lat: { type: Number, required: true },
+  lng: { type: Number, required: true },
+}, { _id: false });
+
+const safetyNotificationSchema = new Schema<ISafetyNotification>({
+  type: { type: String, enum: safetyNotificationTypes, required: true },
+  title: { type: String, required: true },
+  message: { type: String, required: true },
+  severity: { type: String, enum: safetyNotificationSeverities, default: "info" },
+  createdAt: { type: Date, default: Date.now },
+  readAt: { type: Date },
+  metadata: { type: Map, of: String },
+}, { _id: false });
+
+const userSchema = new Schema<IUser>({
+  _id: { type: String, required: true },
+  username: { type: String, required: true, unique: true, index: true },
+  email: { type: String, required: true, unique: true, index: true },
+  phone: { type: String, required: true, unique: true, index: true },
+  password: { type: String, required: true },
+  name: { type: String, required: true },
+  role: { type: String, enum: Object.values(UserRole), default: UserRole.CUSTOMER },
+  avatar: { type: String },
+  loginPin: { type: String },
+  referralCode: { type: String, unique: true, sparse: true },
+  emergencyContactsEncrypted: { type: String },
+  walletBalance: { type: Number, default: 0 },
+  isActive: { type: Boolean, default: true },
+  isVerified: { type: Boolean, default: false },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
 });
 
-export const insertUserSchema = createInsertSchema(users).pick({
-  username: true,
-  password: true,
-  name: true,
-  email: true,
-  phone: true,
-  address: true,
+userSchema.index({ createdAt: -1 });
+userSchema.index({ role: 1 });
+
+const addressSchema = new Schema<IAddress>({
+  _id: { type: String, required: true },
+  userId: { type: String, required: true, index: true },
+  label: { type: String, required: true },
+  fullAddress: { type: String, required: true },
+  lat: { type: Number, required: true },
+  lng: { type: Number, required: true },
+  city: { type: String, required: true },
+  state: { type: String, required: true },
+  postalCode: { type: String, required: true },
+  isDefault: { type: Boolean, default: false },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+addressSchema.index({ userId: 1 });
+
+const deliveryHubSchema = new Schema<IDeliveryHub>({
+  _id: { type: String, required: true },
+  state: { type: String, required: true, trim: true },
+  city: { type: String, required: true, trim: true },
+  pincode: { type: String, required: true, unique: true, index: true, match: /^\d{6}$/ },
+  active: { type: Boolean, default: true, index: true },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+deliveryHubSchema.index({ city: 1, state: 1, active: 1 });
+
+const categorySchema = new Schema<ICategory>({
+  _id: { type: String, required: true },
+  name: { type: String, required: true },
+  description: { type: String },
+  image: { type: String, required: true },
+  icon: { type: String },
+  isActive: { type: Boolean, default: true },
+  sortOrder: { type: Number, default: 0 },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+categorySchema.index({ isActive: 1, sortOrder: 1 });
+
+const productSchema = new Schema<IProduct>({
+  _id: { type: String, required: true },
+  categoryId: { type: String, required: true, index: true },
+  name: { type: String, required: true },
+  description: { type: String },
+  price: { type: Number, required: true },
+  basePrice: { type: Number },
+  originalPrice: { type: Number },
+  discountPercent: { type: Number, default: 0 },
+  discountPrice: { type: Number },
+  image: { type: String, required: true },
+  images: [{ type: String }],
+  stock: { type: Number, required: true },
+  currentStock: { type: Number },
+  unit: { type: String, required: true },
+  rating: { type: Number, default: 0 },
+  reviewCount: { type: Number, default: 0 },
+  vendor: { type: String },
+  demandCount: { type: Number, default: 0 },
+  lastUpdated: { type: Date, default: Date.now },
+  isActive: { type: Boolean, default: true },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+productSchema.index({ categoryId: 1, isActive: 1 });
+productSchema.index({ demandCount: -1, currentStock: 1 });
+productSchema.index({ name: "text", description: "text" });
+
+const priceAdjustmentLogSchema = new Schema(
+  {
+    rule: { type: String, required: true },
+    label: { type: String, required: true },
+    percentage: { type: Number, required: true },
+    amount: { type: Number, required: true },
+  },
+  { _id: false }
+);
+
+const priceChangeLogSchema = new Schema<IPriceChangeLog>({
+  _id: { type: String, required: true, default: () => generateId("price_log") },
+  productId: { type: String, required: true, index: true },
+  location: { type: String },
+  eventCode: { type: String },
+  basePrice: { type: Number, required: true },
+  finalPrice: { type: Number, required: true },
+  percentageChange: { type: Number, required: true },
+  demandCount: { type: Number, required: true },
+  currentStock: { type: Number, required: true },
+  adjustments: { type: [priceAdjustmentLogSchema], default: [] },
+  createdAt: { type: Date, default: Date.now },
+});
+
+priceChangeLogSchema.index({ productId: 1, createdAt: -1 });
+
+const cartItemSchema = new Schema<ICartItem>({
+  _id: { type: String, required: true },
+  userId: { type: String, required: true, index: true },
+  productId: { type: String, required: true },
+  quantity: { type: Number, required: true, default: 1 },
+  variant: { type: String },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+cartItemSchema.index({ userId: 1 });
+
+const wishlistItemSchema = new Schema<IWishlistItem>({
+  _id: { type: String, required: true },
+  userId: { type: String, required: true, index: true },
+  productId: { type: String, required: true },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+wishlistItemSchema.index({ userId: 1 });
+
+const orderItemSchema = new Schema<IOrderItem>(
+  {
+    productId: { type: String, required: true },
+    name: { type: String, required: true },
+    price: { type: Number, required: true },
+    quantity: { type: Number, required: true },
+    unit: { type: String, required: true },
+  },
+  { _id: false }
+);
+
+const orderSchema = new Schema<IOrder>({
+  _id: { type: String, required: true, default: () => generateId("order") },
+  orderNumber: { type: String, required: true, unique: true, index: true },
+  userId: { type: String, required: true, index: true },
+  items: [orderItemSchema],
+  totalAmount: { type: Number, required: true },
+  deliveryAddress: { type: String, required: true },
+  deliveryLat: { type: Number, required: true, default: 0 },
+  deliveryLng: { type: Number, required: true, default: 0 },
+  deliverySlot: { type: String },
+  status: { type: String, enum: Object.values(OrderStatus), default: OrderStatus.PENDING, index: true },
+  paymentMethod: { type: String, enum: Object.values(PaymentMethod), required: true },
+  paymentId: { type: String },
+  paymentStatus: { type: String, enum: ["pending", "completed", "failed"], default: "pending" },
+  notes: { type: String },
+  createdAt: { type: Date, default: Date.now, index: true },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+orderSchema.index({ userId: 1, createdAt: -1 });
+orderSchema.index({ status: 1 });
+
+const bannerSchema = new Schema<IBanner>({
+  _id: { type: String, required: true },
+  title: { type: String, required: true },
+  description: { type: String },
+  image: { type: String, required: true },
+  link: { type: String },
+  isActive: { type: Boolean, default: true },
+  sortOrder: { type: Number, default: 0 },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+bannerSchema.index({ isActive: 1, sortOrder: 1 });
+
+const serviceSchema = new Schema<IService>({
+  _id: { type: String, required: true },
+  name: { type: String, required: true, unique: true },
+  isActive: { type: Boolean, default: true },
+  sortOrder: { type: Number, default: 0 },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+const categoryAdSchema = new Schema<ICategoryAd>({
+  _id: { type: String, required: true },
+  categoryId: { type: String, required: true, index: true },
+  image: { type: String, required: true },
+  link: { type: String },
+  isActive: { type: Boolean, default: true },
+  sortOrder: { type: Number, default: 0 },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+categoryAdSchema.index({ categoryId: 1, isActive: 1 });
+
+const supportTicketSchema = new Schema<ISupportTicket>({
+  _id: { type: String, required: true },
+  userId: { type: String, required: true, index: true },
+  subject: { type: String, required: true },
+  description: { type: String, required: true },
+  status: {
+    type: String,
+    enum: ["open", "in_progress", "resolved", "closed"],
+    default: "open",
+    index: true,
+  },
+  priority: { type: String, enum: ["low", "medium", "high"], default: "medium" },
+  createdAt: { type: Date, default: Date.now, index: true },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+supportTicketSchema.index({ userId: 1, status: 1 });
+
+const ticketMessageSchema = new Schema<ITicketMessage>({
+  _id: { type: String, required: true },
+  ticketId: { type: String, required: true, index: true },
+  senderId: { type: String, required: true },
+  message: { type: String, required: true },
+  attachments: [{ type: String }],
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+ticketMessageSchema.index({ ticketId: 1, createdAt: 1 });
+
+const vendorApplicationSchema = new Schema<IVendorApplication>({
+  _id: { type: String, required: true },
+  userId: { type: String, required: true, unique: true, index: true },
+  businessName: { type: String, required: true },
+  businessRegistration: { type: String, required: true },
+  businessCategory: { type: String, required: true },
+  description: { type: String, required: true },
+  phone: { type: String, required: true },
+  email: { type: String, required: true },
+  address: { type: String, required: true },
+  lat: { type: Number, required: true },
+  lng: { type: Number, required: true },
+  documents: [{ type: String }],
+  status: { type: String, enum: ["pending", "approved", "rejected"], default: "pending", index: true },
+  adminNote: { type: String },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+vendorApplicationSchema.index({ status: 1, createdAt: -1 });
+
+const ecomCategorySchema = new Schema<IEcomCategory>({
+  _id: { type: String, required: true },
+  name: { type: String, required: true },
+  description: { type: String },
+  image: { type: String, required: true },
+  icon: { type: String },
+  parentId: { type: String },
+  isActive: { type: Boolean, default: true },
+  sortOrder: { type: Number, default: 0 },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+ecomCategorySchema.index({ isActive: 1, sortOrder: 1 });
+
+const ecomProductSchema = new Schema<IEcomProduct>({
+  _id: { type: String, required: true },
+  categoryId: { type: String, required: true, index: true },
+  vendorId: { type: String, required: true, index: true },
+  name: { type: String, required: true },
+  description: { type: String },
+  price: { type: Number, required: true },
+  discountPrice: { type: Number },
+  image: { type: String, required: true },
+  images: [{ type: String }],
+  brand: { type: String },
+  stock: { type: Number, required: true },
+  rating: { type: Number, default: 0 },
+  reviewCount: { type: Number, default: 0 },
+  specifications: { type: Map, of: String },
+  variants: [
+    {
+      name: String,
+      value: String,
+      priceModifier: Number,
+    },
+  ],
+  isFeatured: { type: Boolean, default: false },
+  isActive: { type: Boolean, default: true },
+  isApproved: { type: Boolean, default: false, index: true },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+ecomProductSchema.index({ categoryId: 1, isActive: 1, isApproved: 1 });
+ecomProductSchema.index({ vendorId: 1 });
+ecomProductSchema.index({ name: "text", description: "text" });
+
+const ecomReviewSchema = new Schema<IEcomReview>({
+  _id: { type: String, required: true },
+  productId: { type: String, required: true, index: true },
+  userId: { type: String, required: true },
+  rating: { type: Number, required: true, min: 1, max: 5 },
+  title: { type: String, required: true },
+  comment: { type: String, required: true },
+  images: [{ type: String }],
+  verified: { type: Boolean, default: false },
+  helpfulCount: { type: Number, default: 0 },
+  createdAt: { type: Date, default: Date.now, index: true },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+ecomReviewSchema.index({ productId: 1, createdAt: -1 });
+
+const ecomCartItemSchema = new Schema<IEcomCartItem>({
+  _id: { type: String, required: true },
+  userId: { type: String, required: true, index: true },
+  productId: { type: String, required: true },
+  quantity: { type: Number, required: true, default: 1 },
+  selectedVariant: { type: String },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+ecomCartItemSchema.index({ userId: 1 });
+
+const ecomWishlistItemSchema = new Schema<IEcomWishlistItem>({
+  _id: { type: String, required: true },
+  userId: { type: String, required: true, index: true },
+  productId: { type: String, required: true },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+ecomWishlistItemSchema.index({ userId: 1 });
+
+const ecomOrderItemSchema = new Schema<IEcomOrderItem>(
+  {
+    productId: { type: String, required: true },
+    vendorId: { type: String, required: true },
+    name: { type: String, required: true },
+    price: { type: Number, required: true },
+    quantity: { type: Number, required: true },
+    selectedVariant: { type: String },
+  },
+  { _id: false }
+);
+
+const ecomOrderSchema = new Schema<IEcomOrder>({
+  _id: { type: String, required: true, default: () => generateId("ecom_order") },
+  orderNumber: { type: String, required: true, unique: true, index: true },
+  userId: { type: String, required: true, index: true },
+  items: [ecomOrderItemSchema],
+  itemsByVendor: [
+    {
+      vendorId: String,
+      items: [ecomOrderItemSchema],
+    },
+  ],
+  totalAmount: { type: Number, required: true },
+  deliveryAddress: { type: String, required: true },
+  deliveryLat: { type: Number, required: true, default: 0 },
+  deliveryLng: { type: Number, required: true, default: 0 },
+  status: { type: String, enum: Object.values(OrderStatus), default: OrderStatus.PENDING, index: true },
+  paymentMethod: { type: String, enum: Object.values(PaymentMethod), required: true },
+  paymentId: { type: String },
+  paymentStatus: { type: String, enum: ["pending", "completed", "failed"], default: "pending" },
+  trackingNumber: { type: String },
+  notes: { type: String },
+  createdAt: { type: Date, default: Date.now, index: true },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+ecomOrderSchema.index({ userId: 1, createdAt: -1 });
+ecomOrderSchema.index({ status: 1 });
+
+const sellerProfileSchema = new Schema<ISellerProfile>({
+  _id: { type: String, required: true },
+  userId: { type: String, required: true, unique: true, index: true },
+  storeName: { type: String, required: true },
+  storeDescription: { type: String },
+  storeImage: { type: String },
+  bannerImage: { type: String },
+  phone: { type: String, required: true },
+  email: { type: String, required: true },
+  address: { type: String, required: true },
+  lat: { type: Number, required: true },
+  lng: { type: Number, required: true },
+  rating: { type: Number, default: 0 },
+  reviewCount: { type: Number, default: 0 },
+  totalSales: { type: Number, default: 0 },
+  isVerified: { type: Boolean, default: false },
+  verificationDocuments: [{ type: String }],
+  bankDetails: {
+    accountName: String,
+    accountNumber: String,
+    bankName: String,
+    ifscCode: String,
+  },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+const foodRestaurantSchema = new Schema<IFoodRestaurant>({
+  _id: { type: String, required: true },
+  name: { type: String, required: true },
+  description: { type: String },
+  cuisineTypes: [{ type: String }],
+  image: { type: String, required: true },
+  rating: { type: Number, default: 0 },
+  reviewCount: { type: Number, default: 0 },
+  deliveryTime: { type: Number, required: true },
+  deliveryFee: { type: Number, required: true },
+  minOrderValue: { type: Number, default: 0 },
+  address: { type: String, required: true },
+  lat: { type: Number, required: true },
+  lng: { type: Number, required: true },
+  phone: { type: String, required: true },
+  openingTime: { type: String, required: true },
+  closingTime: { type: String, required: true },
+  isActive: { type: Boolean, default: true },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+foodRestaurantSchema.index({ isActive: 1 });
+foodRestaurantSchema.index({ name: "text" });
+
+const foodMenuItemSchema = new Schema<IFoodMenuItem>({
+  _id: { type: String, required: true },
+  restaurantId: { type: String, required: true, index: true },
+  name: { type: String, required: true },
+  description: { type: String },
+  price: { type: Number, required: true },
+  category: { type: String, required: true },
+  image: { type: String, required: true },
+  isVegetarian: { type: Boolean, default: false },
+  isSpicy: { type: Boolean, default: false },
+  calories: { type: Number },
+  rating: { type: Number, default: 0 },
+  reviewCount: { type: Number, default: 0 },
+  isAvailable: { type: Boolean, default: true },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+foodMenuItemSchema.index({ restaurantId: 1, isAvailable: 1 });
+
+const foodReviewSchema = new Schema<IFoodReview>({
+  _id: { type: String, required: true },
+  foodId: { type: String, required: true },
+  restaurantId: { type: String, required: true },
+  userId: { type: String, required: true },
+  rating: { type: Number, required: true, min: 1, max: 5 },
+  comment: { type: String, required: true },
+  verified: { type: Boolean, default: false },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+foodReviewSchema.index({ foodId: 1, createdAt: -1 });
+foodReviewSchema.index({ foodId: 1, userId: 1 }, { unique: true });
+
+const foodOrderSchema = new Schema<IFoodOrder>({
+  _id: { type: String, required: true },
+  orderNumber: { type: String, required: true, unique: true, index: true },
+  userId: { type: String, required: true, index: true },
+  restaurantId: { type: String, required: true },
+  items: [
+    {
+      itemId: String,
+      name: String,
+      price: Number,
+      quantity: Number,
+    },
+  ],
+  totalAmount: { type: Number, required: true },
+  deliveryAddress: { type: String, required: true },
+  deliveryLat: { type: Number, required: true },
+  deliveryLng: { type: Number, required: true },
+  status: { type: String, enum: Object.values(OrderStatus), default: OrderStatus.PENDING, index: true },
+  paymentMethod: { type: String, enum: Object.values(PaymentMethod), required: true },
+  paymentStatus: { type: String, enum: ["pending", "completed", "failed"], default: "pending" },
+  estimatedDeliveryTime: { type: Number },
+  notes: { type: String },
+  createdAt: { type: Date, default: Date.now, index: true },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+foodOrderSchema.index({ userId: 1, createdAt: -1 });
+foodOrderSchema.index({ status: 1 });
+
+const taxiVehicleTypeSchema = new Schema<ITaxiVehicleType>({
+  _id: { type: String, required: true },
+  name: { type: String, required: true },
+  description: { type: String },
+  capacity: { type: Number, required: true },
+  baseFare: { type: Number, required: true },
+  pricePerKm: { type: Number, required: true },
+  pricePerMinute: { type: Number, required: true },
+  image: { type: String, required: true },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+const taxiDriverSchema = new Schema<ITaxiDriver>({
+  _id: { type: String, required: true },
+  userId: { type: String, required: true, unique: true, index: true },
+  name: { type: String, required: true },
+  phone: { type: String, required: true },
+  email: { type: String, required: true },
+  photoUrl: { type: String },
+  vehicleType: { type: String, required: true },
+  vehicleNumber: { type: String, required: true, unique: true },
+  licenseNumber: { type: String, required: true, unique: true },
+  rating: { type: Number, default: 0 },
+  reviewCount: { type: Number, default: 0 },
+  currentLat: { type: Number },
+  currentLng: { type: Number },
+  isActive: { type: Boolean, default: true },
+  isBusy: { type: Boolean, default: false, index: true },
+  isApproved: { type: Boolean, default: false },
+  verificationStatus: { type: String, enum: driverVerificationStatuses, default: "pending" },
+  verificationBadgeLabel: { type: String, default: "Verification pending" },
+  verifiedAt: { type: Date },
+  backgroundCheckCompleted: { type: Boolean, default: false },
+  documentsApproved: { type: Boolean, default: false },
+  rejectionReason: { type: String },
+  totalRides: { type: Number, default: 0 },
+  totalEarnings: { type: Number, default: 0 },
+  documents: [{ type: String }],
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+taxiDriverSchema.index({ isApproved: 1, isActive: 1 });
+
+const taxiRideSchema = new Schema<ITaxiRide>({
+  _id: { type: String, required: true },
+  orderNumber: { type: String, required: true, unique: true, index: true },
+  userId: { type: String, required: true, index: true },
+  driverId: { type: String },
+  driverName: { type: String },
+  driverPhone: { type: String },
+  vehicleNumber: { type: String },
+  vehicleType: { type: String, required: true },
+  pickupLat: { type: Number, required: true },
+  pickupLng: { type: Number, required: true },
+  dropLat: { type: Number, required: true },
+  dropLng: { type: Number, required: true },
+  pickupAddress: { type: String, required: true },
+  dropAddress: { type: String, required: true },
+  fare: { type: Number, required: true },
+  rideMode: { type: String, enum: taxiRideModes, default: "now", index: true },
+  scheduledDateTime: { type: Date, index: true },
+  status: { type: String, enum: taxiRideStatuses, default: "searching", index: true },
+  trackingToken: { type: String, unique: true, sparse: true, index: true },
+  publicTrackingEnabled: { type: Boolean, default: true },
+  rideOtpEncrypted: { type: String },
+  rideOtpVerifiedAt: { type: Date },
+  rideOtpAttempts: { type: Number, default: 0 },
+  paymentMethod: { type: String, enum: Object.values(PaymentMethod), required: true },
+  paymentStatus: { type: String, enum: ["pending", "completed", "failed"], default: "pending" },
+  duration: { type: Number },
+  distance: { type: Number },
+  routeGeometry: { type: [routePointSchema], default: undefined },
+  driverCurrentLat: { type: Number },
+  driverCurrentLng: { type: Number },
+  driverLastLocationUpdatedAt: { type: Date },
+  routeDeviationThresholdMeters: { type: Number, default: 350 },
+  lastRouteDeviationMeters: { type: Number },
+  lastRouteDeviationAt: { type: Date },
+  emergencyAlertAt: { type: Date },
+  emergencyAlertMessage: { type: String },
+  safetyNotifications: { type: [safetyNotificationSchema], default: [] },
+  audioRecordingEnabled: { type: Boolean, default: false },
+  audioRecordingStatus: { type: String, enum: audioRecordingStatuses, default: "disabled" },
+  rating: { type: Number, min: 1, max: 5 },
+  notes: { type: String },
+  reminderSentAt: { type: Date },
+  assignedAt: { type: Date },
+  cancelledAt: { type: Date },
+  createdAt: { type: Date, default: Date.now, index: true },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+taxiRideSchema.index({ userId: 1, createdAt: -1 });
+taxiRideSchema.index({ status: 1 });
+taxiRideSchema.index({ status: 1, scheduledDateTime: 1 });
+
+const hotelSchema = new Schema<IHotel>({
+  _id: { type: String, required: true },
+  name: { type: String, required: true },
+  description: { type: String },
+  image: { type: String, required: true },
+  images: [{ type: String }],
+  address: { type: String, required: true },
+  lat: { type: Number, required: true },
+  lng: { type: Number, required: true },
+  city: { type: String, required: true },
+  rating: { type: Number, default: 0 },
+  reviewCount: { type: Number, default: 0 },
+  amenities: [{ type: String }],
+  propertyType: { type: String, default: "Hotel" },
+  starRating: { type: Number, default: 3 },
+  priceRange: { type: String },
+  phone: { type: String, required: true },
+  email: { type: String, required: true },
+  website: { type: String },
+  checkInTime: { type: String },
+  checkOutTime: { type: String },
+  managerId: { type: String, default: null },
+  isActive: { type: Boolean, default: true },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+hotelSchema.index({ city: 1, isActive: 1 });
+hotelSchema.index({ propertyType: 1, isActive: 1 });
+hotelSchema.index({ name: "text" });
+
+const hotelRoomSchema = new Schema<IHotelRoom>({
+  _id: { type: String, required: true },
+  hotelId: { type: String, required: true, index: true },
+  name: { type: String },
+  type: { type: String },
+  roomNumber: { type: String, required: true },
+  roomType: { type: String, required: true },
+  description: { type: String },
+  price: { type: Number, required: true },
+  discountPrice: { type: Number },
+  capacity: { type: Number, required: true },
+  maxGuests: { type: Number },
+  amenities: [{ type: String }],
+  images: [{ type: String }],
+  totalRooms: { type: Number },
+  availableRooms: { type: Number },
+  isAvailable: { type: Boolean, default: true },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+hotelRoomSchema.index({ hotelId: 1, isAvailable: 1 });
+
+const hotelBookingSchema = new Schema<IHotelBooking>({
+  _id: { type: String, required: true },
+  orderNumber: { type: String, required: true, unique: true, index: true },
+  userId: { type: String, required: true, index: true },
+  hotelId: { type: String, required: true },
+  roomId: { type: String, required: true },
+  checkInDate: { type: Date, required: true },
+  checkOutDate: { type: Date, required: true },
+  numberOfNights: { type: Number, required: true },
+  totalAmount: { type: Number, required: true },
+  status: { type: String, enum: Object.values(OrderStatus), default: OrderStatus.PENDING, index: true },
+  paymentMethod: { type: String, enum: Object.values(PaymentMethod), required: true },
+  paymentStatus: { type: String, enum: ["pending", "completed", "failed"], default: "pending" },
+  guestName: { type: String, required: true },
+  guestPhone: { type: String, required: true },
+  specialRequests: { type: String },
+  createdAt: { type: Date, default: Date.now, index: true },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+hotelBookingSchema.index({ userId: 1, createdAt: -1 });
+hotelBookingSchema.index({ status: 1 });
+
+const movingVehicleTypeSchema = new Schema<IMovingVehicleType>({
+  _id: { type: String, required: true },
+  name: { type: String, required: true },
+  description: { type: String },
+  capacity: { type: String, required: true },
+  baseFare: { type: Number, required: true },
+  pricePerKm: { type: Number, required: true },
+  image: { type: String, required: true },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+const movingDriverSchema = new Schema<IMovingDriver>({
+  _id: { type: String, required: true },
+  userId: { type: String, required: true, unique: true, index: true },
+  name: { type: String, required: true },
+  phone: { type: String, required: true },
+  email: { type: String, required: true },
+  vehicleType: { type: String, required: true },
+  vehicleNumber: { type: String, required: true, unique: true },
+  licenseNumber: { type: String, required: true, unique: true },
+  rating: { type: Number, default: 0 },
+  reviewCount: { type: Number, default: 0 },
+  isActive: { type: Boolean, default: true },
+  isAvailable: { type: Boolean, default: true },
+  isApproved: { type: Boolean, default: false },
+  totalMoves: { type: Number, default: 0 },
+  totalEarnings: { type: Number, default: 0 },
+  experience: { type: Number, required: true },
+  documents: [{ type: String }],
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+movingDriverSchema.index({ isApproved: 1, isAvailable: 1 });
+
+const movingBookingSchema = new Schema<IMovingBooking>({
+  _id: { type: String, required: true },
+  orderNumber: { type: String, required: true, unique: true, index: true },
+  userId: { type: String, required: true, index: true },
+  driverId: { type: String },
+  vehicleType: { type: String, required: true },
+  pickupAddress: { type: String, required: true },
+  pickupLat: { type: Number, required: true },
+  pickupLng: { type: Number, required: true },
+  dropAddress: { type: String, required: true },
+  dropLat: { type: Number, required: true },
+  dropLng: { type: Number, required: true },
+  distance: { type: Number },
+  totalAmount: { type: Number, required: true },
+  status: { type: String, enum: Object.values(OrderStatus), default: OrderStatus.PENDING, index: true },
+  paymentMethod: { type: String, enum: Object.values(PaymentMethod), required: true },
+  paymentStatus: { type: String, enum: ["pending", "completed", "failed"], default: "pending" },
+  movingDate: { type: Date, required: true },
+  numberOfHelpers: { type: Number, default: 0 },
+  itemsDescription: { type: String },
+  notes: { type: String },
+  createdAt: { type: Date, default: Date.now, index: true },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+movingBookingSchema.index({ userId: 1, createdAt: -1 });
+movingBookingSchema.index({ status: 1 });
+
+const cityServiceCategorySchema = new Schema<ICityServiceCategory>({
+  _id: { type: String, required: true },
+  name: { type: String, required: true },
+  description: { type: String },
+  image: { type: String, required: true },
+  icon: { type: String },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+const cityServiceSchema = new Schema<ICityService>({
+  _id: { type: String, required: true },
+  categoryId: { type: String, required: true, index: true },
+  name: { type: String, required: true },
+  description: { type: String },
+  image: { type: String, required: true },
+  price: { type: Number, required: true },
+  duration: { type: Number, required: true },
+  rating: { type: Number, default: 0 },
+  reviewCount: { type: Number, default: 0 },
+  isActive: { type: Boolean, default: true },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+cityServiceSchema.index({ categoryId: 1, isActive: 1 });
+
+const cityServiceProviderSchema = new Schema<ICityServiceProvider>({
+  _id: { type: String, required: true },
+  userId: { type: String, required: true, unique: true, index: true },
+  name: { type: String, required: true },
+  phone: { type: String, required: true },
+  email: { type: String, required: true },
+  servicesOffered: [{ type: String }],
+  bio: { type: String },
+  rating: { type: Number, default: 0 },
+  reviewCount: { type: Number, default: 0 },
+  hourlyRate: { type: Number, required: true },
+  isVerified: { type: Boolean, default: false },
+  isAvailable: { type: Boolean, default: true },
+  experience: { type: Number, required: true },
+  documents: [{ type: String }],
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+cityServiceProviderSchema.index({ isVerified: 1, isAvailable: 1 });
+
+const cityServiceBookingSchema = new Schema<ICityServiceBooking>({
+  _id: { type: String, required: true },
+  orderNumber: { type: String, required: true, unique: true, index: true },
+  userId: { type: String, required: true, index: true },
+  providerId: { type: String },
+  serviceId: { type: String, required: true },
+  serviceName: { type: String, required: true },
+  location: { type: String, required: true },
+  lat: { type: Number, required: true },
+  lng: { type: Number, required: true },
+  bookingDate: { type: Date, required: true },
+  bookingTime: { type: String, required: true },
+  duration: { type: Number, required: true },
+  totalAmount: { type: Number, required: true },
+  status: { type: String, enum: Object.values(OrderStatus), default: OrderStatus.PENDING, index: true },
+  paymentMethod: { type: String, enum: Object.values(PaymentMethod), required: true },
+  paymentStatus: { type: String, enum: ["pending", "completed", "failed"], default: "pending" },
+  notes: { type: String },
+  createdAt: { type: Date, default: Date.now, index: true },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+cityServiceBookingSchema.index({ userId: 1, createdAt: -1 });
+cityServiceBookingSchema.index({ status: 1 });
+
+// ==================== ZOD VALIDATION SCHEMAS ====================
+export const emergencyContactSchema = z.object({
+  id: z.string(),
+  name: z.string().min(2).max(60),
+  phone: z.string().regex(/^\d{10,15}$/, "Phone number must be 10-15 digits"),
+  email: z.string().email().optional(),
+  relationship: z.string().min(2).max(40),
+  createdAt: z.date(),
+  updatedAt: z.date(),
+});
+
+export const safetyNotificationSchemaZod = z.object({
+  type: z.enum(safetyNotificationTypes),
+  title: z.string().min(1),
+  message: z.string().min(1),
+  severity: z.enum(safetyNotificationSeverities).default("info"),
+  createdAt: z.date(),
+  readAt: z.date().optional(),
+  metadata: z.record(z.string()).optional(),
+});
+
+export const insertUserSchema = z.object({
+  username: z.string().min(3).max(30),
+  email: z.string().email(),
+  phone: z.string().min(10),
+  password: z.string().min(6),
+  name: z.string().min(2),
+  role: z.enum([UserRole.CUSTOMER, UserRole.VENDOR, UserRole.DRIVER, UserRole.ADMIN]).default(UserRole.CUSTOMER),
+  avatar: z.string().optional(),
+  loginPin: z.string().optional(),
+  referralCode: z.string().optional(),
+  emergencyContactsEncrypted: z.string().optional(),
+  walletBalance: z.number().default(0),
+  isActive: z.boolean().default(true),
+  isVerified: z.boolean().default(false),
 });
 
 export type InsertUser = z.infer<typeof insertUserSchema>;
-export type User = typeof users.$inferSelect;
 
-// Addresses table for saved delivery addresses
-export const addresses = pgTable("addresses", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  userId: varchar("user_id").references(() => users.id).notNull(),
-  label: text("label").notNull(), // "Home", "Work", "Other"
-  fullAddress: text("full_address").notNull(),
-  addressLine1: text("address_line_1"),
-  addressLine2: text("address_line_2"),
-  city: text("city"),
-  state: text("state"),
-  country: text("country"),
-  pincode: text("pincode"),
-  flatHouseNo: text("flat_house_no"),
-  landmark: text("landmark"),
-  latitude: decimal("latitude", { precision: 10, scale: 7 }),
-  longitude: decimal("longitude", { precision: 10, scale: 7 }),
-  isDefault: boolean("is_default").default(false),
-  createdAt: timestamp("created_at").defaultNow(),
+export const insertAddressSchema = z.object({
+  userId: z.string(),
+  label: z.string().min(1),
+  fullAddress: z.string().min(5),
+  lat: z.number(),
+  isBusy: z.boolean().default(false),
+  lng: z.number(),
+  city: z.string().min(1),
+  state: z.string().min(1),
+  postalCode: z.string().min(3),
+  isDefault: z.boolean().default(false),
 });
 
-export const insertAddressSchema = createInsertSchema(addresses).omit({ id: true, createdAt: true });
 export type InsertAddress = z.infer<typeof insertAddressSchema>;
-export type Address = typeof addresses.$inferSelect;
 
-// Address relations
-export const addressRelations = relations(addresses, ({ one }) => ({
-  user: one(users, {
-    fields: [addresses.userId],
-    references: [users.id],
-  }),
-}));
-
-// Categories table
-export const categories = pgTable("categories", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  name: text("name").notNull(),
-  image: text("image"),
-  isActive: boolean("is_active").default(true),
-  sortOrder: integer("sort_order").default(0),
+export const insertDeliveryHubSchema = z.object({
+  state: z.string().min(2),
+  city: z.string().min(2),
+  pincode: z.string().regex(/^\d{6}$/, "Pincode must be 6 digits"),
+  active: z.boolean().default(true),
 });
 
-export const insertCategorySchema = createInsertSchema(categories).omit({ id: true });
+export type InsertDeliveryHub = z.infer<typeof insertDeliveryHubSchema>;
+
+export const insertCategorySchema = z.object({
+  name: z.string().min(1),
+  description: z.string().optional(),
+  image: z.string().url(),
+  icon: z.string().optional(),
+  isActive: z.boolean().default(true),
+  sortOrder: z.number().default(0),
+});
+
 export type InsertCategory = z.infer<typeof insertCategorySchema>;
-export type Category = typeof categories.$inferSelect;
 
-// Products table
-export const products = pgTable("products", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  name: text("name").notNull(),
-  description: text("description"),
-  image: text("image"),
-  categoryId: varchar("category_id").references(() => categories.id),
-  originalPrice: decimal("original_price", { precision: 10, scale: 2 }).notNull(),
-  discountPercent: integer("discount_percent").default(0),
-  price: decimal("price", { precision: 10, scale: 2 }).notNull(),
-  rating: decimal("rating", { precision: 2, scale: 1 }).default("4.0"),
-  stock: integer("stock").default(100),
-  unit: text("unit").default("1 pc"),
-  isActive: boolean("is_active").default(true),
-  vendorId: varchar("vendor_id").references(() => users.id),
+export const insertProductSchema = z.object({
+  categoryId: z.string(),
+  name: z.string().min(1),
+  description: z.string().optional(),
+  price: z.number().positive(),
+  basePrice: z.number().positive().optional(),
+  originalPrice: z.number().positive().optional(),
+  discountPercent: z.number().min(0).max(100).optional(),
+  discountPrice: z.number().positive().optional(),
+  image: z.string().url(),
+  images: z.array(z.string().url()).optional(),
+  stock: z.number().nonnegative(),
+  currentStock: z.number().nonnegative().optional(),
+  unit: z.string().min(1),
+  rating: z.number().default(0),
+  reviewCount: z.number().default(0),
+  vendor: z.string().optional(),
+  demandCount: z.number().nonnegative().optional(),
+  lastUpdated: z.date().optional(),
+  isActive: z.boolean().default(true),
 });
 
-export const insertProductSchema = createInsertSchema(products).omit({ id: true });
 export type InsertProduct = z.infer<typeof insertProductSchema>;
-export type Product = typeof products.$inferSelect;
 
-// Product relations
-export const productRelations = relations(products, ({ one }) => ({
-  category: one(categories, {
-    fields: [products.categoryId],
-    references: [categories.id],
-  }),
-}));
-
-// Cart items table
-export const cartItems = pgTable("cart_items", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  userId: varchar("user_id").references(() => users.id).notNull(),
-  productId: varchar("product_id").references(() => products.id).notNull(),
-  quantity: integer("quantity").default(1),
-  variant: text("variant"),
+export const insertCartItemSchema = z.object({
+  userId: z.string(),
+  productId: z.string(),
+  quantity: z.number().positive().default(1),
+  variant: z.string().optional(),
 });
 
-export const insertCartItemSchema = createInsertSchema(cartItems).omit({ id: true });
 export type InsertCartItem = z.infer<typeof insertCartItemSchema>;
-export type CartItem = typeof cartItems.$inferSelect;
 
-// Cart item relations
-export const cartItemRelations = relations(cartItems, ({ one }) => ({
-  product: one(products, {
-    fields: [cartItems.productId],
-    references: [products.id],
-  }),
-  user: one(users, {
-    fields: [cartItems.userId],
-    references: [users.id],
-  }),
-}));
-
-// Wishlist items table
-export const wishlistItems = pgTable("wishlist_items", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  userId: varchar("user_id").references(() => users.id).notNull(),
-  productId: varchar("product_id").references(() => products.id).notNull(),
+export const insertWishlistItemSchema = z.object({
+  userId: z.string(),
+  productId: z.string(),
 });
 
-export const insertWishlistItemSchema = createInsertSchema(wishlistItems).omit({ id: true });
 export type InsertWishlistItem = z.infer<typeof insertWishlistItemSchema>;
-export type WishlistItem = typeof wishlistItems.$inferSelect;
 
-// Wishlist item relations
-export const wishlistItemRelations = relations(wishlistItems, ({ one }) => ({
-  product: one(products, {
-    fields: [wishlistItems.productId],
-    references: [products.id],
-  }),
-  user: one(users, {
-    fields: [wishlistItems.userId],
-    references: [users.id],
-  }),
-}));
-
-// Orders table
-export const orders = pgTable("orders", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  orderNumber: varchar("order_number").unique(),
-  userId: varchar("user_id").references(() => users.id).notNull(),
-  items: jsonb("items").notNull(),
-  totalAmount: decimal("total_amount", { precision: 10, scale: 2 }).notNull(),
-  status: text("status").default("pending"),
-  deliveryAddress: text("delivery_address").notNull(),
-  deliverySlot: text("delivery_slot"),
-  paymentMethod: text("payment_method").default("cod"),
-  paymentId: text("payment_id"),
-  createdAt: timestamp("created_at").defaultNow(),
+export const insertOrderItemSchema = z.object({
+  productId: z.string(),
+  name: z.string(),
+  price: z.coerce.number().positive(),
+  quantity: z.number().positive(),
+  unit: z.string().default("item"),
 });
 
-export const insertOrderSchema = createInsertSchema(orders).omit({ id: true, createdAt: true });
+export const insertOrderSchema = z.object({
+  userId: z.string(),
+  items: z.array(insertOrderItemSchema).min(1),
+  totalAmount: z.coerce.number().positive(),
+  deliveryAddress: z.string().min(5),
+  deliveryLat: z.number().default(0),
+  deliveryLng: z.number().default(0),
+  deliverySlot: z.string().optional(),
+  status: z.enum([OrderStatus.PENDING, OrderStatus.CONFIRMED, OrderStatus.PROCESSING, OrderStatus.IN_TRANSIT, OrderStatus.DELIVERED, OrderStatus.CANCELLED]).default(OrderStatus.PENDING),
+  paymentMethod: z.nativeEnum(PaymentMethod),
+  paymentId: z.string().optional(),
+  paymentStatus: z.enum(["pending", "completed", "failed"]).default("pending"),
+  notes: z.string().optional(),
+});
+
 export type InsertOrder = z.infer<typeof insertOrderSchema>;
-export type Order = typeof orders.$inferSelect;
 
-// Order relations
-export const orderRelations = relations(orders, ({ one }) => ({
-  user: one(users, {
-    fields: [orders.userId],
-    references: [users.id],
-  }),
-}));
-
-// Banners table
-export const banners = pgTable("banners", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  title: text("title").notNull(),
-  subtitle: text("subtitle"),
-  image: text("image"),
-  isActive: boolean("is_active").default(true),
-  sortOrder: integer("sort_order").default(0),
+export const insertBannerSchema = z.object({
+  title: z.string().min(1),
+  description: z.string().optional(),
+  image: z.string().url(),
+  link: z.string().optional(),
+  isActive: z.boolean().default(true),
+  sortOrder: z.number().default(0),
 });
 
-export const insertBannerSchema = createInsertSchema(banners).omit({ id: true });
 export type InsertBanner = z.infer<typeof insertBannerSchema>;
-export type Banner = typeof banners.$inferSelect;
 
-// Services table (for super app services like Grocery, Food, Taxi, etc.)
-export const services = pgTable("services", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  name: text("name").notNull(),
-  description: text("description"),
-  image: text("image"),
-  isActive: boolean("is_active").default(false),
-  sortOrder: integer("sort_order").default(0),
+export const insertServiceSchema = z.object({
+  name: z.string().min(1),
+  isActive: z.boolean().default(true),
+  sortOrder: z.number().default(0),
 });
 
-export const insertServiceSchema = createInsertSchema(services).omit({ id: true });
 export type InsertService = z.infer<typeof insertServiceSchema>;
-export type Service = typeof services.$inferSelect;
 
-// Support Tickets
-export const supportTickets = pgTable("support_tickets", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  userId: varchar("user_id").notNull(),
-  subject: text("subject").notNull(),
-  status: text("status").notNull().default("open"),
-  createdAt: timestamp("created_at").defaultNow(),
-  updatedAt: timestamp("updated_at").defaultNow(),
+export const insertCategoryAdSchema = z.object({
+  categoryId: z.string(),
+  image: z.string().url(),
+  link: z.string().optional(),
+  isActive: z.boolean().default(true),
+  sortOrder: z.number().default(0),
 });
 
-export const insertSupportTicketSchema = createInsertSchema(supportTickets).omit({ id: true, createdAt: true, updatedAt: true });
-export type InsertSupportTicket = z.infer<typeof insertSupportTicketSchema>;
-export type SupportTicket = typeof supportTickets.$inferSelect;
-
-// Ticket Messages (for conversation thread)
-export const ticketMessages = pgTable("ticket_messages", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  ticketId: varchar("ticket_id").notNull(),
-  senderId: varchar("sender_id").notNull(),
-  message: text("message").notNull(),
-  image: text("image"),
-  isAdmin: boolean("is_admin").default(false),
-  createdAt: timestamp("created_at").defaultNow(),
-});
-
-export const insertTicketMessageSchema = createInsertSchema(ticketMessages).omit({ id: true, createdAt: true });
-export type InsertTicketMessage = z.infer<typeof insertTicketMessageSchema>;
-export type TicketMessage = typeof ticketMessages.$inferSelect;
-
-export type SupportTicketWithMessages = SupportTicket & { 
-  messages: TicketMessage[];
-  username?: string;
-  userName?: string;
-};
-
-// Category Ads table (small promotional ads per category)
-export const categoryAds = pgTable("category_ads", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  title: text("title").notNull(),
-  image: text("image"),
-  categoryId: varchar("category_id").references(() => categories.id),
-  linkUrl: text("link_url"),
-  isActive: boolean("is_active").default(true),
-  sortOrder: integer("sort_order").default(0),
-});
-
-export const insertCategoryAdSchema = createInsertSchema(categoryAds).omit({ id: true });
 export type InsertCategoryAd = z.infer<typeof insertCategoryAdSchema>;
-export type CategoryAd = typeof categoryAds.$inferSelect;
 
-export const categoryAdRelations = relations(categoryAds, ({ one }) => ({
-  category: one(categories, {
-    fields: [categoryAds.categoryId],
-    references: [categories.id],
-  }),
-}));
-
-// Vendor Applications table
-export const vendorApplications = pgTable("vendor_applications", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  businessName: text("business_name").notNull(),
-  ownerName: text("owner_name").notNull(),
-  email: text("email").notNull(),
-  phone: text("phone").notNull(),
-  serviceType: text("service_type").notNull(),
-  description: text("description"),
-  address: text("address"),
-  username: text("username").notNull(),
-  password: text("password").notNull(),
-  certificates: text("certificates").array().notNull(),
-  status: text("status").notNull().default("pending"),
-  adminNote: text("admin_note"),
-  createdAt: timestamp("created_at").defaultNow(),
+export const insertSupportTicketSchema = z.object({
+  userId: z.string(),
+  subject: z.string().min(1),
+  description: z.string().min(5),
+  status: z.enum(["open", "in_progress", "resolved", "closed"]).default("open"),
+  priority: z.enum(["low", "medium", "high"]).default("medium"),
 });
 
-export const insertVendorApplicationSchema = createInsertSchema(vendorApplications).omit({ id: true, status: true, adminNote: true, createdAt: true });
+export type InsertSupportTicket = z.infer<typeof insertSupportTicketSchema>;
+
+export const insertTicketMessageSchema = z.object({
+  ticketId: z.string(),
+  senderId: z.string(),
+  message: z.string().min(1),
+  attachments: z.array(z.string()).optional(),
+});
+
+export type InsertTicketMessage = z.infer<typeof insertTicketMessageSchema>;
+
+export const insertVendorApplicationSchema = z.object({
+  userId: z.string(),
+  businessName: z.string().min(1),
+  businessRegistration: z.string().min(1),
+  businessCategory: z.string().min(1),
+  description: z.string().min(10),
+  phone: z.string().min(10),
+  email: z.string().email(),
+  address: z.string().min(5),
+  lat: z.number(),
+  lng: z.number(),
+  documents: z.array(z.string()).min(1),
+  status: z.enum(["pending", "approved", "rejected"]).default("pending"),
+  adminNote: z.string().optional(),
+});
+
 export type InsertVendorApplication = z.infer<typeof insertVendorApplicationSchema>;
-export type VendorApplication = typeof vendorApplications.$inferSelect;
 
-// Type for cart item with product details
-export type CartItemWithProduct = CartItem & { product: Product };
-export type WishlistItemWithProduct = WishlistItem & { product: Product };
-
-// Order item type for storing in orders.items jsonb
-export interface OrderItem {
-  productId: string;
-  name: string;
-  price: string;
-  quantity: number;
-  image?: string;
-}
-
-// ==================== E-COMMERCE TABLES ====================
-
-export const ecomCategories = pgTable("ecom_categories", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  name: text("name").notNull(),
-  image: text("image"),
-  parentId: varchar("parent_id"),
-  isActive: boolean("is_active").default(true),
-  sortOrder: integer("sort_order").default(0),
+export const insertEcomCategorySchema = z.object({
+  name: z.string().min(1),
+  description: z.string().optional(),
+  image: z.string().url(),
+  icon: z.string().optional(),
+  parentId: z.string().optional(),
+  isActive: z.boolean().default(true),
+  sortOrder: z.number().default(0),
 });
 
-export const insertEcomCategorySchema = createInsertSchema(ecomCategories).omit({ id: true });
 export type InsertEcomCategory = z.infer<typeof insertEcomCategorySchema>;
-export type EcomCategory = typeof ecomCategories.$inferSelect;
 
-export const ecomProducts = pgTable("ecom_products", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  name: text("name").notNull(),
-  description: text("description"),
-  images: text("images").array().default([]),
-  categoryId: varchar("category_id").references(() => ecomCategories.id),
-  vendorId: varchar("vendor_id").references(() => users.id),
-  brand: text("brand"),
-  sku: text("sku"),
-  originalPrice: decimal("original_price", { precision: 10, scale: 2 }).notNull(),
-  discountPercent: integer("discount_percent").default(0),
-  price: decimal("price", { precision: 10, scale: 2 }).notNull(),
-  variants: jsonb("variants").default([]),
-  specifications: jsonb("specifications").default({}),
-  stock: integer("stock").default(100),
-  rating: decimal("rating", { precision: 2, scale: 1 }).default("0"),
-  reviewCount: integer("review_count").default(0),
-  isActive: boolean("is_active").default(true),
-  isApproved: boolean("is_approved").default(false),
-  isFeatured: boolean("is_featured").default(false),
-  isInstantDelivery: boolean("is_instant_delivery").default(false),
-  createdAt: timestamp("created_at").defaultNow(),
+export const insertEcomProductSchema = z.object({
+  categoryId: z.string(),
+  vendorId: z.string(),
+  name: z.string().min(1),
+  description: z.string().optional(),
+  price: z.number().positive(),
+  discountPrice: z.number().positive().optional(),
+  image: z.string().url(),
+  images: z.array(z.string().url()).optional(),
+  brand: z.string().optional(),
+  stock: z.number().nonnegative(),
+  rating: z.number().default(0),
+  reviewCount: z.number().default(0),
+  specifications: z.record(z.string()).optional(),
+  variants: z
+    .array(
+      z.object({
+        name: z.string(),
+        value: z.string(),
+        priceModifier: z.number().optional(),
+      })
+    )
+    .optional(),
+  isFeatured: z.boolean().default(false),
+  isActive: z.boolean().default(true),
+  isApproved: z.boolean().default(false),
 });
 
-export const insertEcomProductSchema = createInsertSchema(ecomProducts).omit({ id: true, rating: true, reviewCount: true, createdAt: true });
 export type InsertEcomProduct = z.infer<typeof insertEcomProductSchema>;
-export type EcomProduct = typeof ecomProducts.$inferSelect;
 
-export const ecomProductRelations = relations(ecomProducts, ({ one }) => ({
-  category: one(ecomCategories, {
-    fields: [ecomProducts.categoryId],
-    references: [ecomCategories.id],
-  }),
-  vendor: one(users, {
-    fields: [ecomProducts.vendorId],
-    references: [users.id],
-  }),
-}));
-
-export const ecomReviews = pgTable("ecom_reviews", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  productId: varchar("product_id").references(() => ecomProducts.id).notNull(),
-  userId: varchar("user_id").references(() => users.id).notNull(),
-  rating: integer("rating").notNull(),
-  title: text("title"),
-  comment: text("comment"),
-  createdAt: timestamp("created_at").defaultNow(),
+export const insertEcomReviewSchema = z.object({
+  productId: z.string(),
+  userId: z.string(),
+  rating: z.number().min(1).max(5),
+  title: z.string().min(1),
+  comment: z.string().min(5),
+  images: z.array(z.string()).optional(),
+  verified: z.boolean().default(false),
+  helpfulCount: z.number().default(0),
 });
 
-export const insertEcomReviewSchema = createInsertSchema(ecomReviews).omit({ id: true, createdAt: true });
 export type InsertEcomReview = z.infer<typeof insertEcomReviewSchema>;
-export type EcomReview = typeof ecomReviews.$inferSelect;
 
-export const ecomReviewRelations = relations(ecomReviews, ({ one }) => ({
-  product: one(ecomProducts, {
-    fields: [ecomReviews.productId],
-    references: [ecomProducts.id],
-  }),
-  user: one(users, {
-    fields: [ecomReviews.userId],
-    references: [users.id],
-  }),
-}));
-
-export const sellerProfiles = pgTable("seller_profiles", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  userId: varchar("user_id").references(() => users.id).notNull().unique(),
-  storeName: text("store_name").notNull(),
-  storeDescription: text("store_description"),
-  logo: text("logo"),
-  banner: text("banner"),
-  commissionRate: decimal("commission_rate", { precision: 5, scale: 2 }).default("10.00"),
-  walletBalance: decimal("wallet_balance", { precision: 10, scale: 2 }).default("0.00"),
-  bankDetails: jsonb("bank_details").default({}),
-  isActive: boolean("is_active").default(true),
-  createdAt: timestamp("created_at").defaultNow(),
+export const insertEcomCartItemSchema = z.object({
+  userId: z.string(),
+  productId: z.string(),
+  quantity: z.number().positive().default(1),
+  selectedVariant: z.string().optional(),
 });
 
-export const insertSellerProfileSchema = createInsertSchema(sellerProfiles).omit({ id: true, walletBalance: true, createdAt: true });
-export type InsertSellerProfile = z.infer<typeof insertSellerProfileSchema>;
-export type SellerProfile = typeof sellerProfiles.$inferSelect;
-
-export const ecomCartItems = pgTable("ecom_cart_items", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  userId: varchar("user_id").references(() => users.id).notNull(),
-  productId: varchar("product_id").references(() => ecomProducts.id).notNull(),
-  quantity: integer("quantity").default(1),
-  variant: text("variant"),
-});
-
-export const insertEcomCartItemSchema = createInsertSchema(ecomCartItems).omit({ id: true });
 export type InsertEcomCartItem = z.infer<typeof insertEcomCartItemSchema>;
-export type EcomCartItem = typeof ecomCartItems.$inferSelect;
 
-export const ecomCartItemRelations = relations(ecomCartItems, ({ one }) => ({
-  product: one(ecomProducts, {
-    fields: [ecomCartItems.productId],
-    references: [ecomProducts.id],
-  }),
-  user: one(users, {
-    fields: [ecomCartItems.userId],
-    references: [users.id],
-  }),
-}));
-
-export const ecomWishlistItems = pgTable("ecom_wishlist_items", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  userId: varchar("user_id").references(() => users.id).notNull(),
-  productId: varchar("product_id").references(() => ecomProducts.id).notNull(),
+export const insertEcomWishlistItemSchema = z.object({
+  userId: z.string(),
+  productId: z.string(),
 });
 
-export const insertEcomWishlistItemSchema = createInsertSchema(ecomWishlistItems).omit({ id: true });
 export type InsertEcomWishlistItem = z.infer<typeof insertEcomWishlistItemSchema>;
-export type EcomWishlistItem = typeof ecomWishlistItems.$inferSelect;
 
-export const ecomOrders = pgTable("ecom_orders", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  orderNumber: varchar("order_number").unique(),
-  userId: varchar("user_id").references(() => users.id).notNull(),
-  vendorId: varchar("vendor_id").references(() => users.id),
-  items: jsonb("items").notNull(),
-  totalAmount: decimal("total_amount", { precision: 10, scale: 2 }).notNull(),
-  status: text("status").default("pending"),
-  deliveryAddress: text("delivery_address").notNull(),
-  paymentMethod: text("payment_method").default("cod"),
-  paymentId: text("payment_id"),
-  trackingNumber: text("tracking_number"),
-  createdAt: timestamp("created_at").defaultNow(),
+export const insertEcomOrderItemSchema = z.object({
+  productId: z.string(),
+  vendorId: z.string().optional(),
+  name: z.string(),
+  price: z.coerce.number().positive(),
+  quantity: z.number().positive(),
+  selectedVariant: z.string().optional(),
 });
 
-export const insertEcomOrderSchema = createInsertSchema(ecomOrders).omit({ id: true, createdAt: true });
+export const insertEcomOrderSchema = z.object({
+  userId: z.string(),
+  items: z.array(insertEcomOrderItemSchema).min(1),
+  itemsByVendor: z
+    .array(
+      z.object({
+        vendorId: z.string(),
+        items: z.array(insertEcomOrderItemSchema),
+      })
+    )
+    .optional(),
+  totalAmount: z.coerce.number().positive(),
+  deliveryAddress: z.string().min(5),
+  deliveryLat: z.number().default(0),
+  deliveryLng: z.number().default(0),
+  status: z.enum([OrderStatus.PENDING, OrderStatus.CONFIRMED, OrderStatus.PROCESSING, OrderStatus.IN_TRANSIT, OrderStatus.DELIVERED, OrderStatus.CANCELLED]).default(OrderStatus.PENDING),
+  paymentMethod: z.nativeEnum(PaymentMethod),
+  paymentId: z.string().optional(),
+  paymentStatus: z.enum(["pending", "completed", "failed"]).default("pending"),
+  trackingNumber: z.string().optional(),
+  notes: z.string().optional(),
+});
+
 export type InsertEcomOrder = z.infer<typeof insertEcomOrderSchema>;
-export type EcomOrder = typeof ecomOrders.$inferSelect;
 
-export type EcomCartItemWithProduct = EcomCartItem & { product: EcomProduct };
-export type EcomWishlistItemWithProduct = EcomWishlistItem & { product: EcomProduct };
-export type EcomReviewWithUser = EcomReview & { username?: string; name?: string };
-
-export interface EcomOrderItem {
-  productId: string;
-  name: string;
-  price: string;
-  quantity: number;
-  image?: string;
-  variant?: string;
-  vendorId?: string;
-}
-
-// ==================== FOOD DELIVERY TABLES ====================
-
-export const foodRestaurants = pgTable("food_restaurants", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  name: text("name").notNull(),
-  image: text("image"),
-  cuisine: text("cuisine").array().default([]),
-  rating: decimal("rating", { precision: 2, scale: 1 }).default("4.0"),
-  deliveryTime: text("delivery_time").default("30-40 min"),
-  minOrder: decimal("min_order", { precision: 10, scale: 2 }).default("99"),
-  isActive: boolean("is_active").default(true),
-  address: text("address"),
-  ownerId: varchar("owner_id").references(() => users.id),
-  description: text("description"),
-  openingTime: text("opening_time").default("09:00"),
-  closingTime: text("closing_time").default("22:00"),
+export const insertSellerProfileSchema = z.object({
+  userId: z.string(),
+  storeName: z.string().min(1),
+  storeDescription: z.string().optional(),
+  storeImage: z.string().optional(),
+  bannerImage: z.string().optional(),
+  phone: z.string().min(10),
+  email: z.string().email(),
+  address: z.string().min(5),
+  lat: z.number(),
+  lng: z.number(),
+  rating: z.number().default(0),
+  reviewCount: z.number().default(0),
+  totalSales: z.number().default(0),
+  isVerified: z.boolean().default(false),
+  verificationDocuments: z.array(z.string()).optional(),
+  bankDetails: z
+    .object({
+      accountName: z.string(),
+      accountNumber: z.string(),
+      bankName: z.string(),
+      ifscCode: z.string(),
+    })
+    .optional(),
 });
 
-export const insertFoodRestaurantSchema = createInsertSchema(foodRestaurants).omit({ id: true });
+export type InsertSellerProfile = z.infer<typeof insertSellerProfileSchema>;
+
+export const insertFoodRestaurantSchema = z.object({
+  name: z.string().min(1),
+  description: z.string().optional(),
+  cuisineTypes: z.array(z.string()).min(1),
+  image: z.string().url(),
+  rating: z.number().default(0),
+  reviewCount: z.number().default(0),
+  deliveryTime: z.number().positive(),
+  deliveryFee: z.number().nonnegative(),
+  minOrderValue: z.number().default(0),
+  address: z.string().min(5),
+  lat: z.number(),
+  lng: z.number(),
+  phone: z.string().min(10),
+  openingTime: z.string(),
+  closingTime: z.string(),
+  isActive: z.boolean().default(true),
+});
+
 export type InsertFoodRestaurant = z.infer<typeof insertFoodRestaurantSchema>;
-export type FoodRestaurant = typeof foodRestaurants.$inferSelect;
 
-export const foodMenuItems = pgTable("food_menu_items", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  restaurantId: varchar("restaurant_id").references(() => foodRestaurants.id).notNull(),
-  name: text("name").notNull(),
-  description: text("description"),
-  price: decimal("price", { precision: 10, scale: 2 }).notNull(),
-  image: text("image"),
-  category: text("category").default("Main Course"),
-  isVeg: boolean("is_veg").default(false),
-  isAvailable: boolean("is_available").default(true),
+export const insertFoodMenuItemSchema = z.object({
+  restaurantId: z.string(),
+  name: z.string().min(1),
+  description: z.string().optional(),
+  price: z.number().positive(),
+  category: z.string().min(1),
+  image: z.string().url(),
+  isVegetarian: z.boolean().default(false),
+  isSpicy: z.boolean().default(false),
+  calories: z.number().optional(),
+  rating: z.number().min(0).max(5).default(0),
+  reviewCount: z.number().default(0),
+  isAvailable: z.boolean().default(true),
 });
 
-export const insertFoodMenuItemSchema = createInsertSchema(foodMenuItems).omit({ id: true });
 export type InsertFoodMenuItem = z.infer<typeof insertFoodMenuItemSchema>;
-export type FoodMenuItem = typeof foodMenuItems.$inferSelect;
 
-export const foodOrders = pgTable("food_orders", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  userId: varchar("user_id").references(() => users.id).notNull(),
-  restaurantId: varchar("restaurant_id").references(() => foodRestaurants.id).notNull(),
-  items: jsonb("items").notNull(),
-  totalAmount: decimal("total_amount", { precision: 10, scale: 2 }).notNull(),
-  deliveryFee: decimal("delivery_fee", { precision: 10, scale: 2 }).default("30"),
-  status: text("status").default("placed"),
-  deliveryAddress: text("delivery_address").notNull(),
-  createdAt: timestamp("created_at").defaultNow(),
+export const insertFoodReviewSchema = z.object({
+  foodId: z.string(),
+  restaurantId: z.string(),
+  userId: z.string(),
+  rating: z.number().min(1).max(5),
+  comment: z.string().min(3).max(2000),
+  verified: z.boolean().default(false),
 });
 
-export const insertFoodOrderSchema = createInsertSchema(foodOrders).omit({ id: true, createdAt: true });
+export type InsertFoodReview = z.infer<typeof insertFoodReviewSchema>;
+
+export const insertFoodOrderSchema = z.object({
+  userId: z.string(),
+  restaurantId: z.string(),
+  items: z
+    .array(
+      z.object({
+        itemId: z.string(),
+        name: z.string(),
+        price: z.number().positive(),
+        quantity: z.number().positive(),
+      })
+    )
+    .min(1),
+  totalAmount: z.number().positive(),
+  deliveryAddress: z.string().min(5),
+  deliveryLat: z.number(),
+  deliveryLng: z.number(),
+  status: z.enum([OrderStatus.PENDING, OrderStatus.CONFIRMED, OrderStatus.PROCESSING, OrderStatus.IN_TRANSIT, OrderStatus.DELIVERED, OrderStatus.CANCELLED]).default(OrderStatus.PENDING),
+  paymentMethod: z.enum([PaymentMethod.CASH, PaymentMethod.CARD, PaymentMethod.WALLET, PaymentMethod.UPI]),
+  paymentStatus: z.enum(["pending", "completed", "failed"]).default("pending"),
+  estimatedDeliveryTime: z.number().optional(),
+  notes: z.string().optional(),
+});
+
 export type InsertFoodOrder = z.infer<typeof insertFoodOrderSchema>;
-export type FoodOrder = typeof foodOrders.$inferSelect;
 
-export interface FoodOrderItem {
-  menuItemId: string;
-  name: string;
-  price: string;
-  quantity: number;
-  isVeg?: boolean;
-}
-
-// ==================== CITY MOVING TABLES ====================
-
-export const movingVehicleTypes = pgTable("moving_vehicle_types", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  name: text("name").notNull(),
-  description: text("description"),
-  image: text("image"),
-  basePrice: decimal("base_price", { precision: 10, scale: 2 }).notNull(),
-  pricePerKm: decimal("price_per_km", { precision: 10, scale: 2 }).notNull(),
-  capacity: text("capacity"),
-  icon: text("icon"),
+export const insertTaxiVehicleTypeSchema = z.object({
+  name: z.string().min(1),
+  description: z.string().optional(),
+  capacity: z.number().positive(),
+  baseFare: z.number().positive(),
+  pricePerKm: z.number().positive(),
+  pricePerMinute: z.number().positive(),
+  image: z.string().url(),
 });
 
-export const insertMovingVehicleTypeSchema = createInsertSchema(movingVehicleTypes).omit({ id: true });
-export type InsertMovingVehicleType = z.infer<typeof insertMovingVehicleTypeSchema>;
-export type MovingVehicleType = typeof movingVehicleTypes.$inferSelect;
-
-export const movingDrivers = pgTable("moving_drivers", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  userId: varchar("user_id").references(() => users.id).notNull(),
-  name: text("name").notNull(),
-  phone: text("phone"),
-  vehicleTypeId: varchar("vehicle_type_id").references(() => movingVehicleTypes.id),
-  vehicleNumber: text("vehicle_number"),
-  isAvailable: boolean("is_available").default(true),
-  rating: decimal("rating", { precision: 2, scale: 1 }).default("4.5"),
-});
-
-export const insertMovingDriverSchema = createInsertSchema(movingDrivers).omit({ id: true });
-export type InsertMovingDriver = z.infer<typeof insertMovingDriverSchema>;
-export type MovingDriver = typeof movingDrivers.$inferSelect;
-
-export const movingBookings = pgTable("moving_bookings", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  userId: varchar("user_id").references(() => users.id).notNull(),
-  vehicleTypeId: varchar("vehicle_type_id").references(() => movingVehicleTypes.id).notNull(),
-  driverId: varchar("driver_id").references(() => movingDrivers.id),
-  pickupAddress: text("pickup_address").notNull(),
-  dropAddress: text("drop_address").notNull(),
-  pickupLat: decimal("pickup_lat", { precision: 10, scale: 7 }),
-  pickupLng: decimal("pickup_lng", { precision: 10, scale: 7 }),
-  dropLat: decimal("drop_lat", { precision: 10, scale: 7 }),
-  dropLng: decimal("drop_lng", { precision: 10, scale: 7 }),
-  scheduledDate: text("scheduled_date"),
-  scheduledTime: text("scheduled_time"),
-  estimatedPrice: decimal("estimated_price", { precision: 10, scale: 2 }),
-  actualPrice: decimal("actual_price", { precision: 10, scale: 2 }),
-  status: text("status").default("pending"),
-  helpersCount: integer("helpers_count").default(0),
-  description: text("description"),
-  trackingNumber: text("tracking_number"),
-  createdAt: timestamp("created_at").defaultNow(),
-});
-
-export const insertMovingBookingSchema = createInsertSchema(movingBookings).omit({ id: true, createdAt: true });
-export type InsertMovingBooking = z.infer<typeof insertMovingBookingSchema>;
-export type MovingBooking = typeof movingBookings.$inferSelect;
-
-// ==================== HOTEL BOOKING TABLES ====================
-
-export const hotels = pgTable("hotels", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  name: text("name").notNull(),
-  description: text("description"),
-  images: text("images").array().default([]),
-  city: text("city").notNull(),
-  address: text("address"),
-  rating: decimal("rating", { precision: 2, scale: 1 }).default("4.0"),
-  amenities: text("amenities").array().default([]),
-  starRating: integer("star_rating").default(3),
-  checkInTime: text("check_in_time").default("14:00"),
-  checkOutTime: text("check_out_time").default("12:00"),
-  isActive: boolean("is_active").default(true),
-  managerId: varchar("manager_id").references(() => users.id),
-});
-
-export const insertHotelSchema = createInsertSchema(hotels).omit({ id: true });
-export type InsertHotel = z.infer<typeof insertHotelSchema>;
-export type Hotel = typeof hotels.$inferSelect;
-
-export const hotelRooms = pgTable("hotel_rooms", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  hotelId: varchar("hotel_id").references(() => hotels.id).notNull(),
-  type: text("type").notNull(),
-  name: text("name").notNull(),
-  price: decimal("price", { precision: 10, scale: 2 }).notNull(),
-  maxGuests: integer("max_guests").default(2),
-  amenities: text("amenities").array().default([]),
-  images: text("images").array().default([]),
-  isAvailable: boolean("is_available").default(true),
-  totalRooms: integer("total_rooms").default(10),
-  availableRooms: integer("available_rooms").default(10),
-});
-
-export const insertHotelRoomSchema = createInsertSchema(hotelRooms).omit({ id: true });
-export type InsertHotelRoom = z.infer<typeof insertHotelRoomSchema>;
-export type HotelRoom = typeof hotelRooms.$inferSelect;
-
-export const hotelBookings = pgTable("hotel_bookings", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  userId: varchar("user_id").references(() => users.id).notNull(),
-  hotelId: varchar("hotel_id").references(() => hotels.id).notNull(),
-  roomId: varchar("room_id").references(() => hotelRooms.id).notNull(),
-  checkIn: text("check_in").notNull(),
-  checkOut: text("check_out").notNull(),
-  guests: integer("guests").default(1),
-  totalPrice: decimal("total_price", { precision: 10, scale: 2 }).notNull(),
-  status: text("status").default("pending"),
-  guestName: text("guest_name"),
-  guestPhone: text("guest_phone"),
-  specialRequests: text("special_requests"),
-  createdAt: timestamp("created_at").defaultNow(),
-});
-
-export const insertHotelBookingSchema = createInsertSchema(hotelBookings).omit({ id: true, createdAt: true });
-export type InsertHotelBooking = z.infer<typeof insertHotelBookingSchema>;
-export type HotelBooking = typeof hotelBookings.$inferSelect;
-
-// ==================== TAXI TABLES ====================
-
-export const taxiVehicleTypes = pgTable("taxi_vehicle_types", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  name: text("name").notNull(),
-  description: text("description"),
-  image: text("image"),
-  baseFare: decimal("base_fare", { precision: 10, scale: 2 }).notNull(),
-  perKmRate: decimal("per_km_rate", { precision: 10, scale: 2 }).notNull(),
-  perMinRate: decimal("per_min_rate", { precision: 10, scale: 2 }).notNull(),
-  capacity: integer("capacity").default(4),
-  icon: text("icon"),
-});
-
-export const insertTaxiVehicleTypeSchema = createInsertSchema(taxiVehicleTypes).omit({ id: true });
 export type InsertTaxiVehicleType = z.infer<typeof insertTaxiVehicleTypeSchema>;
-export type TaxiVehicleType = typeof taxiVehicleTypes.$inferSelect;
 
-export const taxiDrivers = pgTable("taxi_drivers", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  userId: varchar("user_id").references(() => users.id).notNull(),
-  name: text("name").notNull(),
-  phone: text("phone"),
-  vehicleTypeId: varchar("vehicle_type_id").references(() => taxiVehicleTypes.id),
-  vehicleNumber: text("vehicle_number"),
-  licenseNumber: text("license_number"),
-  isOnline: boolean("is_online").default(false),
-  rating: decimal("rating", { precision: 2, scale: 1 }).default("4.5"),
-  currentLat: decimal("current_lat", { precision: 10, scale: 7 }),
-  currentLng: decimal("current_lng", { precision: 10, scale: 7 }),
+export const insertTaxiDriverSchema = z.object({
+  userId: z.string(),
+  name: z.string().min(1),
+  phone: z.string().min(10),
+  email: z.string().email(),
+  photoUrl: z.string().url().optional(),
+  vehicleType: z.string().min(1),
+  vehicleNumber: z.string().min(1),
+  licenseNumber: z.string().min(1),
+  rating: z.number().default(0),
+  reviewCount: z.number().default(0),
+  currentLat: z.number().optional(),
+  currentLng: z.number().optional(),
+  isActive: z.boolean().default(true),
+  isApproved: z.boolean().default(false),
+  verificationStatus: z.enum(driverVerificationStatuses).default("pending"),
+  verificationBadgeLabel: z.string().optional(),
+  verifiedAt: z.date().optional(),
+  backgroundCheckCompleted: z.boolean().default(false),
+  documentsApproved: z.boolean().default(false),
+  rejectionReason: z.string().optional(),
+  totalRides: z.number().default(0),
+  totalEarnings: z.number().default(0),
+  documents: z.array(z.string()).min(1),
 });
 
-export const insertTaxiDriverSchema = createInsertSchema(taxiDrivers).omit({ id: true });
 export type InsertTaxiDriver = z.infer<typeof insertTaxiDriverSchema>;
-export type TaxiDriver = typeof taxiDrivers.$inferSelect;
 
-export const taxiRides = pgTable("taxi_rides", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  userId: varchar("user_id").references(() => users.id).notNull(),
-  driverId: varchar("driver_id").references(() => taxiDrivers.id),
-  vehicleTypeId: varchar("vehicle_type_id").references(() => taxiVehicleTypes.id).notNull(),
-  pickupAddress: text("pickup_address").notNull(),
-  dropAddress: text("drop_address").notNull(),
-  pickupLat: decimal("pickup_lat", { precision: 10, scale: 7 }),
-  pickupLng: decimal("pickup_lng", { precision: 10, scale: 7 }),
-  dropLat: decimal("drop_lat", { precision: 10, scale: 7 }),
-  dropLng: decimal("drop_lng", { precision: 10, scale: 7 }),
-  estimatedFare: decimal("estimated_fare", { precision: 10, scale: 2 }),
-  actualFare: decimal("actual_fare", { precision: 10, scale: 2 }),
-  distance: decimal("distance", { precision: 10, scale: 2 }),
-  duration: integer("duration"),
-  status: text("status").default("searching"),
-  driverName: text("driver_name"),
-  driverPhone: text("driver_phone"),
-  vehicleNumber: text("vehicle_number"),
-  rating: integer("rating"),
-  createdAt: timestamp("created_at").defaultNow(),
+export const insertTaxiRideSchema = z.object({
+  userId: z.string(),
+  vehicleType: z.string().min(1),
+  pickupLat: z.number(),
+  pickupLng: z.number(),
+  dropLat: z.number(),
+  dropLng: z.number(),
+  pickupAddress: z.string().min(5),
+  dropAddress: z.string().min(5),
+  fare: z.number().positive(),
+  rideMode: z.enum(taxiRideModes).default("now"),
+  scheduledDateTime: z.date().optional(),
+  status: z.enum(taxiRideStatuses).default("searching"),
+  trackingToken: z.string().optional(),
+  publicTrackingEnabled: z.boolean().default(true),
+  rideOtpEncrypted: z.string().optional(),
+  rideOtpVerifiedAt: z.date().optional(),
+  rideOtpAttempts: z.number().int().min(0).default(0),
+  paymentMethod: z.enum([PaymentMethod.CASH, PaymentMethod.CARD, PaymentMethod.WALLET, PaymentMethod.UPI]),
+  paymentStatus: z.enum(["pending", "completed", "failed"]).default("pending"),
+  duration: z.number().optional(),
+  distance: z.number().optional(),
+  routeGeometry: z.array(z.object({ lat: z.number(), lng: z.number() })).optional(),
+  driverCurrentLat: z.number().optional(),
+  driverCurrentLng: z.number().optional(),
+  driverLastLocationUpdatedAt: z.date().optional(),
+  routeDeviationThresholdMeters: z.number().positive().default(350),
+  lastRouteDeviationMeters: z.number().nonnegative().optional(),
+  lastRouteDeviationAt: z.date().optional(),
+  emergencyAlertAt: z.date().optional(),
+  emergencyAlertMessage: z.string().optional(),
+  safetyNotifications: z.array(safetyNotificationSchemaZod).default([]),
+  audioRecordingEnabled: z.boolean().default(false),
+  audioRecordingStatus: z.enum(audioRecordingStatuses).default("disabled"),
+  notes: z.string().optional(),
+  reminderSentAt: z.date().optional(),
+  assignedAt: z.date().optional(),
+  cancelledAt: z.date().optional(),
 });
 
-export const insertTaxiRideSchema = createInsertSchema(taxiRides).omit({ id: true, createdAt: true });
 export type InsertTaxiRide = z.infer<typeof insertTaxiRideSchema>;
-export type TaxiRide = typeof taxiRides.$inferSelect;
 
-// ==================== CITY SERVICES TABLES ====================
-
-export const cityServiceCategories = pgTable("city_service_categories", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  name: text("name").notNull(),
-  description: text("description"),
-  image: text("image"),
-  icon: text("icon"),
+export const insertHotelSchema = z.object({
+  name: z.string().min(1),
+  description: z.string().optional(),
+  image: z.string().url(),
+  images: z.array(z.string().url()).optional(),
+  address: z.string().min(5),
+  lat: z.number(),
+  lng: z.number(),
+  city: z.string().min(1),
+  rating: z.number().default(0),
+  reviewCount: z.number().default(0),
+  amenities: z.array(z.string()),
+  propertyType: z.string().default("Hotel"),
+  starRating: z.number().int().min(1).max(5).default(3),
+  priceRange: z.string().optional(),
+  phone: z.string().min(10),
+  email: z.string().email(),
+  website: z.string().optional(),
+  checkInTime: z.string().optional(),
+  checkOutTime: z.string().optional(),
+  managerId: z.string().nullable().optional(),
+  isActive: z.boolean().default(true),
 });
 
-export const insertCityServiceCategorySchema = createInsertSchema(cityServiceCategories).omit({ id: true });
+export type InsertHotel = z.infer<typeof insertHotelSchema>;
+
+export const insertHotelRoomSchema = z.object({
+  hotelId: z.string(),
+  name: z.string().min(1).optional(),
+  type: z.string().min(1).optional(),
+  roomNumber: z.string().min(1),
+  roomType: z.string().min(1),
+  description: z.string().optional(),
+  price: z.number().positive(),
+  discountPrice: z.number().positive().optional(),
+  capacity: z.number().positive(),
+  maxGuests: z.number().positive().optional(),
+  amenities: z.array(z.string()),
+  images: z.array(z.string().url()).optional(),
+  totalRooms: z.number().int().positive().optional(),
+  availableRooms: z.number().int().min(0).optional(),
+  isAvailable: z.boolean().default(true),
+});
+
+export type InsertHotelRoom = z.infer<typeof insertHotelRoomSchema>;
+
+export const insertHotelBookingSchema = z.object({
+  userId: z.string(),
+  hotelId: z.string(),
+  roomId: z.string(),
+  checkInDate: z.date(),
+  checkOutDate: z.date(),
+  numberOfNights: z.number().positive(),
+  totalAmount: z.number().positive(),
+  status: z.enum([OrderStatus.PENDING, OrderStatus.CONFIRMED, OrderStatus.PROCESSING, OrderStatus.IN_TRANSIT, OrderStatus.DELIVERED, OrderStatus.CANCELLED]).default(OrderStatus.PENDING),
+  paymentMethod: z.enum([PaymentMethod.CASH, PaymentMethod.CARD, PaymentMethod.WALLET, PaymentMethod.UPI]),
+  paymentStatus: z.enum(["pending", "completed", "failed"]).default("pending"),
+  guestName: z.string().min(1),
+  guestPhone: z.string().min(10),
+  specialRequests: z.string().optional(),
+});
+
+export type InsertHotelBooking = z.infer<typeof insertHotelBookingSchema>;
+
+export const insertMovingVehicleTypeSchema = z.object({
+  name: z.string().min(1),
+  description: z.string().optional(),
+  capacity: z.string().min(1),
+  baseFare: z.number().positive(),
+  pricePerKm: z.number().positive(),
+  image: z.string().url(),
+});
+
+export type InsertMovingVehicleType = z.infer<typeof insertMovingVehicleTypeSchema>;
+
+export const insertMovingDriverSchema = z.object({
+  userId: z.string(),
+  name: z.string().min(1),
+  phone: z.string().min(10),
+  email: z.string().email(),
+  vehicleType: z.string().min(1),
+  vehicleNumber: z.string().min(1),
+  licenseNumber: z.string().min(1),
+  rating: z.number().default(0),
+  reviewCount: z.number().default(0),
+  isActive: z.boolean().default(true),
+  isAvailable: z.boolean().default(true),
+  isApproved: z.boolean().default(false),
+  totalMoves: z.number().default(0),
+  totalEarnings: z.number().default(0),
+  experience: z.number().positive(),
+  documents: z.array(z.string()).min(1),
+});
+
+export type InsertMovingDriver = z.infer<typeof insertMovingDriverSchema>;
+
+export const insertMovingBookingSchema = z.object({
+  userId: z.string(),
+  vehicleType: z.string().min(1),
+  pickupAddress: z.string().min(5),
+  pickupLat: z.number(),
+  pickupLng: z.number(),
+  dropAddress: z.string().min(5),
+  dropLat: z.number(),
+  dropLng: z.number(),
+  distance: z.number().optional(),
+  totalAmount: z.number().positive(),
+  status: z.enum([OrderStatus.PENDING, OrderStatus.CONFIRMED, OrderStatus.PROCESSING, OrderStatus.IN_TRANSIT, OrderStatus.DELIVERED, OrderStatus.CANCELLED]).default(OrderStatus.PENDING),
+  paymentMethod: z.enum([PaymentMethod.CASH, PaymentMethod.CARD, PaymentMethod.WALLET, PaymentMethod.UPI]),
+  paymentStatus: z.enum(["pending", "completed", "failed"]).default("pending"),
+  movingDate: z.date(),
+  numberOfHelpers: z.number().nonnegative().default(0),
+  itemsDescription: z.string().optional(),
+  notes: z.string().optional(),
+});
+
+export type InsertMovingBooking = z.infer<typeof insertMovingBookingSchema>;
+
+export const insertCityServiceCategorySchema = z.object({
+  name: z.string().min(1),
+  description: z.string().optional(),
+  image: z.string().url(),
+  icon: z.string().optional(),
+});
+
 export type InsertCityServiceCategory = z.infer<typeof insertCityServiceCategorySchema>;
-export type CityServiceCategory = typeof cityServiceCategories.$inferSelect;
 
-export const cityServices = pgTable("city_services", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  categoryId: varchar("category_id").references(() => cityServiceCategories.id).notNull(),
-  name: text("name").notNull(),
-  description: text("description"),
-  image: text("image"),
-  price: decimal("price", { precision: 10, scale: 2 }).notNull(),
-  duration: text("duration").default("1 hour"),
-  rating: decimal("rating", { precision: 2, scale: 1 }).default("4.0"),
-  reviewCount: integer("review_count").default(0),
-  isActive: boolean("is_active").default(true),
+export const insertCityServiceSchema = z.object({
+  categoryId: z.string(),
+  name: z.string().min(1),
+  description: z.string().optional(),
+  image: z.string().url(),
+  price: z.number().positive(),
+  duration: z.number().positive(),
+  rating: z.number().default(0),
+  reviewCount: z.number().default(0),
+  isActive: z.boolean().default(true),
 });
 
-export const insertCityServiceSchema = createInsertSchema(cityServices).omit({ id: true });
 export type InsertCityService = z.infer<typeof insertCityServiceSchema>;
-export type CityService = typeof cityServices.$inferSelect;
 
-export const cityServiceProviders = pgTable("city_service_providers", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  userId: varchar("user_id").references(() => users.id).notNull(),
-  name: text("name").notNull(),
-  phone: text("phone"),
-  specializations: text("specializations").array().default([]),
-  experience: text("experience"),
-  rating: decimal("rating", { precision: 2, scale: 1 }).default("4.5"),
-  isAvailable: boolean("is_available").default(true),
-  isAgency: boolean("is_agency").default(false),
-  agencyName: text("agency_name"),
+export const insertCityServiceProviderSchema = z.object({
+  userId: z.string(),
+  name: z.string().min(1),
+  phone: z.string().min(10),
+  email: z.string().email(),
+  servicesOffered: z.array(z.string()).min(1),
+  bio: z.string().optional(),
+  rating: z.number().default(0),
+  reviewCount: z.number().default(0),
+  hourlyRate: z.number().positive(),
+  isVerified: z.boolean().default(false),
+  isAvailable: z.boolean().default(true),
+  experience: z.number().positive(),
+  documents: z.array(z.string()).min(1),
 });
 
-export const insertCityServiceProviderSchema = createInsertSchema(cityServiceProviders).omit({ id: true });
 export type InsertCityServiceProvider = z.infer<typeof insertCityServiceProviderSchema>;
-export type CityServiceProvider = typeof cityServiceProviders.$inferSelect;
 
-export const cityServiceBookings = pgTable("city_service_bookings", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  userId: varchar("user_id").references(() => users.id).notNull(),
-  serviceId: varchar("service_id").references(() => cityServices.id).notNull(),
-  providerId: varchar("provider_id").references(() => cityServiceProviders.id),
-  scheduledDate: text("scheduled_date").notNull(),
-  scheduledTime: text("scheduled_time").notNull(),
-  address: text("address").notNull(),
-  status: text("status").default("pending"),
-  totalPrice: decimal("total_price", { precision: 10, scale: 2 }).notNull(),
-  rating: integer("rating"),
-  notes: text("notes"),
-  professionalName: text("professional_name"),
-  professionalPhone: text("professional_phone"),
-  createdAt: timestamp("created_at").defaultNow(),
+export const insertCityServiceBookingSchema = z.object({
+  userId: z.string(),
+  serviceId: z.string(),
+  serviceName: z.string().min(1),
+  location: z.string().min(5),
+  lat: z.number(),
+  lng: z.number(),
+  bookingDate: z.date(),
+  bookingTime: z.string().min(1),
+  duration: z.number().positive(),
+  totalAmount: z.number().positive(),
+  status: z.enum([OrderStatus.PENDING, OrderStatus.CONFIRMED, OrderStatus.PROCESSING, OrderStatus.IN_TRANSIT, OrderStatus.DELIVERED, OrderStatus.CANCELLED]).default(OrderStatus.PENDING),
+  paymentMethod: z.enum([PaymentMethod.CASH, PaymentMethod.CARD, PaymentMethod.WALLET, PaymentMethod.UPI]),
+  paymentStatus: z.enum(["pending", "completed", "failed"]).default("pending"),
+  notes: z.string().optional(),
 });
 
-export const insertCityServiceBookingSchema = createInsertSchema(cityServiceBookings).omit({ id: true, createdAt: true });
 export type InsertCityServiceBooking = z.infer<typeof insertCityServiceBookingSchema>;
-export type CityServiceBooking = typeof cityServiceBookings.$inferSelect;
+
+// ==================== MONGOOSE MODEL REGISTRATION ====================
+export const User = mongoose.model<IUser>("User", userSchema);
+export const Address = mongoose.model<IAddress>("Address", addressSchema);
+export const DeliveryHub = mongoose.model<IDeliveryHub>("DeliveryHub", deliveryHubSchema);
+export const Category = mongoose.model<ICategory>("Category", categorySchema);
+export const Product = mongoose.model<IProduct>("Product", productSchema);
+export const PriceChangeLog = mongoose.model<IPriceChangeLog>("PriceChangeLog", priceChangeLogSchema);
+export const CartItem = mongoose.model<ICartItem>("CartItem", cartItemSchema);
+export const WishlistItem = mongoose.model<IWishlistItem>("WishlistItem", wishlistItemSchema);
+export const Order = mongoose.model<IOrder>("Order", orderSchema);
+export const Banner = mongoose.model<IBanner>("Banner", bannerSchema);
+export const Service = mongoose.model<IService>("Service", serviceSchema);
+export const CategoryAd = mongoose.model<ICategoryAd>("CategoryAd", categoryAdSchema);
+export const SupportTicket = mongoose.model<ISupportTicket>("SupportTicket", supportTicketSchema);
+export const TicketMessage = mongoose.model<ITicketMessage>("TicketMessage", ticketMessageSchema);
+export const VendorApplication = mongoose.model<IVendorApplication>("VendorApplication", vendorApplicationSchema);
+export const EcomCategory = mongoose.model<IEcomCategory>("EcomCategory", ecomCategorySchema);
+export const EcomProduct = mongoose.model<IEcomProduct>("EcomProduct", ecomProductSchema);
+export const EcomReview = mongoose.model<IEcomReview>("EcomReview", ecomReviewSchema);
+export const EcomCartItem = mongoose.model<IEcomCartItem>("EcomCartItem", ecomCartItemSchema);
+export const EcomWishlistItem = mongoose.model<IEcomWishlistItem>("EcomWishlistItem", ecomWishlistItemSchema);
+export const EcomOrder = mongoose.model<IEcomOrder>("EcomOrder", ecomOrderSchema);
+export const SellerProfile = mongoose.model<ISellerProfile>("SellerProfile", sellerProfileSchema);
+export const FoodRestaurant = mongoose.model<IFoodRestaurant>("FoodRestaurant", foodRestaurantSchema);
+export const FoodMenuItem = mongoose.model<IFoodMenuItem>("FoodMenuItem", foodMenuItemSchema);
+export const FoodReview = mongoose.model<IFoodReview>("FoodReview", foodReviewSchema);
+export const FoodOrder = mongoose.model<IFoodOrder>("FoodOrder", foodOrderSchema);
+export const TaxiVehicleType = mongoose.model<ITaxiVehicleType>("TaxiVehicleType", taxiVehicleTypeSchema);
+export const TaxiDriver = mongoose.model<ITaxiDriver>("TaxiDriver", taxiDriverSchema);
+export const TaxiRide = mongoose.model<ITaxiRide>("TaxiRide", taxiRideSchema);
+export const Hotel = mongoose.model<IHotel>("Hotel", hotelSchema);
+export const HotelRoom = mongoose.model<IHotelRoom>("HotelRoom", hotelRoomSchema);
+export const HotelBooking = mongoose.model<IHotelBooking>("HotelBooking", hotelBookingSchema);
+export const MovingVehicleType = mongoose.model<IMovingVehicleType>("MovingVehicleType", movingVehicleTypeSchema);
+export const MovingDriver = mongoose.model<IMovingDriver>("MovingDriver", movingDriverSchema);
+export const MovingBooking = mongoose.model<IMovingBooking>("MovingBooking", movingBookingSchema);
+export const CityServiceCategory = mongoose.model<ICityServiceCategory>("CityServiceCategory", cityServiceCategorySchema);
+export const CityService = mongoose.model<ICityService>("CityService", cityServiceSchema);
+export const CityServiceProvider = mongoose.model<ICityServiceProvider>("CityServiceProvider", cityServiceProviderSchema);
+export const CityServiceBooking = mongoose.model<ICityServiceBooking>("CityServiceBooking", cityServiceBookingSchema);

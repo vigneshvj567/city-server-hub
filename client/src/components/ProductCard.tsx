@@ -6,8 +6,10 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
 import { useToast } from "@/hooks/use-toast";
+import { addRecentlyViewedProduct } from "@/lib/recently-viewed";
 import { useLocation } from "wouter";
 import { WeightPickerModal } from "./WeightPickerModal";
+import { DynamicPrice } from "./DynamicPrice";
 
 interface ProductCardProps {
   product: Product;
@@ -18,6 +20,7 @@ export function ProductCard({ product }: ProductCardProps) {
   const { toast } = useToast();
   const [, setLocation] = useLocation();
   const [showWeightPicker, setShowWeightPicker] = useState(false);
+  const isOutOfStock = (product.stock ?? 0) <= 0;
 
   const { data: wishlistItems = [] } = useQuery<{ productId: string }[]>({
     queryKey: ["/api/wishlist"],
@@ -37,6 +40,9 @@ export function ProductCard({ product }: ProductCardProps) {
     },
     onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ["/api/cart"] });
+      void apiRequest("POST", `/api/products/${product.id}/update-demand`, {
+        action: "add_to_cart",
+      }).catch(() => undefined);
       const variantText = variables?.variant ? ` - ${variables.variant}` : "";
       toast({
         title: "Added to cart",
@@ -86,6 +92,15 @@ export function ProductCard({ product }: ProductCardProps) {
   });
 
   const handleAddToCart = () => {
+    if (isOutOfStock) {
+      toast({
+        title: "Out of Stock",
+        description: "This item is currently unavailable.",
+        variant: "destructive",
+      });
+      return;
+    }
+
     if (!user) {
       setLocation("/auth");
       toast({
@@ -102,8 +117,18 @@ export function ProductCard({ product }: ProductCardProps) {
     addToCartMutation.mutate({ variant });
   };
 
+  const handleOpenProduct = () => {
+    addRecentlyViewedProduct({
+      id: product.id,
+      name: product.name,
+      image: product.image,
+      price: product.price,
+      path: `/product/${product.id}`,
+    });
+    setLocation(`/product/${product.id}`);
+  };
+
   const originalPrice = parseFloat(product.originalPrice);
-  const currentPrice = parseFloat(product.price);
   const rating = parseFloat(product.rating || "4.0");
 
   return (
@@ -114,8 +139,19 @@ export function ProductCard({ product }: ProductCardProps) {
       >
         <div 
           className="relative aspect-square p-2 cursor-pointer bg-[#fff]"
-          onClick={() => setLocation(`/product/${product.id}`)}
+          onClick={handleOpenProduct}
         >
+          {isOutOfStock && (
+            <div className="absolute left-2 top-2 z-10">
+              <span
+                className="inline-flex rounded-full bg-red-50 px-2.5 py-1 text-[11px] font-semibold text-red-600 shadow-sm"
+                data-testid={`badge-out-of-stock-${product.id}`}
+              >
+                Out of Stock
+              </span>
+            </div>
+          )}
+
           <div className="absolute top-2 right-2 flex flex-col gap-1 z-10">
             <button 
               onClick={(e) => { e.stopPropagation(); toggleWishlistMutation.mutate(); }}
@@ -128,7 +164,7 @@ export function ProductCard({ product }: ProductCardProps) {
               />
             </button>
             <button 
-              onClick={(e) => { e.stopPropagation(); setLocation(`/product/${product.id}`); }}
+              onClick={(e) => { e.stopPropagation(); handleOpenProduct(); }}
               className="p-1.5 bg-white rounded-full shadow-md hover-elevate active-elevate-2"
               data-testid={`button-view-${product.id}`}
             >
@@ -152,7 +188,7 @@ export function ProductCard({ product }: ProductCardProps) {
           <div className="flex items-center justify-between mb-1">
             <h3 
               className="font-medium text-sm text-gray-800 flex-1 cursor-pointer hover:text-primary leading-tight"
-              onClick={() => setLocation(`/product/${product.id}`)}
+              onClick={handleOpenProduct}
             >
               {product.name}
             </h3>
@@ -163,32 +199,31 @@ export function ProductCard({ product }: ProductCardProps) {
           </div>
           
           <div className="flex items-center gap-2 mb-2">
-            <span className="text-lg font-bold text-primary">
-              ₹{currentPrice.toFixed(2)}
-            </span>
-            {product.discountPercent && product.discountPercent > 0 && (
-              <>
-                <span className="text-sm text-gray-400 line-through">
-                  ₹{originalPrice.toFixed(2)}
-                </span>
-                <span className="text-xs font-medium text-green-600">
-                  {product.discountPercent}% off
-                </span>
-              </>
-            )}
+            <DynamicPrice
+              productId={product.id}
+              fallbackBasePrice={Number.isFinite(originalPrice) ? originalPrice : parseFloat(product.price)}
+              fallbackDynamicPrice={parseFloat(product.price)}
+              unitLabel={product.unit || "Kg"}
+              compact
+              showRuleSummary={false}
+            />
           </div>
-          
-          <p className="text-xs text-gray-400 mb-1">per {product.unit || "Kg"} price</p>
+
+          {isOutOfStock && (
+            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-red-600">
+              Currently unavailable
+            </p>
+          )}
           
           <div className="mt-auto" />
           <Button
             onClick={handleAddToCart}
-            disabled={addToCartMutation.isPending}
-            className="w-full bg-primary hover:bg-primary/90 text-white font-medium"
+            disabled={addToCartMutation.isPending || isOutOfStock}
+            className="w-full bg-primary hover:bg-primary/90 text-white font-medium disabled:bg-gray-200 disabled:text-gray-500"
             size="sm"
             data-testid={`button-add-cart-${product.id}`}
           >
-            {addToCartMutation.isPending && !showWeightPicker ? "Adding..." : "Add to Cart"}
+            {isOutOfStock ? "Out of Stock" : addToCartMutation.isPending && !showWeightPicker ? "Adding..." : "Add to Cart"}
           </Button>
         </div>
       </div>

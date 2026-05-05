@@ -16,6 +16,7 @@ import {
   TrendingUp,
   Clock,
   Megaphone,
+  MapPin,
   Store,
   ShoppingBag,
   UtensilsCrossed,
@@ -35,6 +36,7 @@ const adminMenuSections = [
     title: "General",
     items: [
       { icon: BarChart3, label: "Dashboard", href: "/admin" },
+      { icon: MapPin, label: "Delivery Hubs", href: "/admin/delivery-hubs" },
       { icon: Settings, label: "Services", href: "/admin/services" },
       { icon: Users, label: "Vendors", href: "/admin/vendors" },
       { icon: MessageCircle, label: "Support", href: "/admin/support" },

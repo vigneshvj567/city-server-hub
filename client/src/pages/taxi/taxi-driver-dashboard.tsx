@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import {
   ChevronLeft, Car, MapPin, Phone, Star, Loader2, Power, Clock,
-  DollarSign, TrendingUp, CheckCircle2, Navigation, User, CreditCard,
+  DollarSign, TrendingUp, CheckCircle2, Navigation, User, CreditCard, ShieldCheck,
 } from "lucide-react";
 import { BottomNav } from "@/components/BottomNav";
 import { Button } from "@/components/ui/button";
@@ -12,9 +12,11 @@ import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Switch } from "@/components/ui/switch";
+import { Input } from "@/components/ui/input";
 import { useAuth } from "@/hooks/use-auth";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { verifyRideOtp } from "@/lib/taxi-safety";
 import type { TaxiDriver, TaxiRide } from "@shared/schema";
 
 function getStatusColor(status: string) {
@@ -56,11 +58,18 @@ export default function TaxiDriverDashboard() {
   const { user } = useAuth();
   const { toast } = useToast();
   const [activeTab, setActiveTab] = useState("overview");
+  const [locationState, setLocationState] = useState<"idle" | "starting" | "live" | "error">("idle");
+  const [locationMessage, setLocationMessage] = useState("Go online to share your live location.");
+  const [otpValues, setOtpValues] = useState<Record<string, string>>({});
+  const watchIdRef = useRef<number | null>(null);
+  const lastSentRef = useRef<{ lat: number; lng: number; timestamp: number } | null>(null);
 
   const { data: driver, isLoading: driverLoading } = useQuery<TaxiDriver>({
     queryKey: ["/api/taxi/driver/profile"],
     enabled: !!user,
   });
+
+  const isDriverOnline = Boolean(driver?.isActive);
 
   const { data: stats } = useQuery<{ totalRides: number; todayRides: number; earnings: string; rating: string }>({
     queryKey: ["/api/taxi/driver/stats"],
@@ -78,12 +87,28 @@ export default function TaxiDriverDashboard() {
       const res = await apiRequest("PATCH", "/api/taxi/driver/toggle-online", { isOnline });
       return await res.json();
     },
-    onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ["/api/taxi/driver/profile"] });
-      toast({ title: data.isOnline ? "You are Online" : "You are Offline" });
+    onSuccess: (data: TaxiDriver) => {
+      queryClient.setQueryData(["/api/taxi/driver/profile"], data);
+      toast({ title: data.isActive ? "You are Online" : "You are Offline" });
     },
     onError: (error: Error) => {
       toast({ title: "Error", description: error.message, variant: "destructive" });
+    },
+  });
+
+  const updateLocationMutation = useMutation({
+    mutationFn: async (coordinates: { lat: number; lng: number }) => {
+      const res = await apiRequest("PATCH", "/api/taxi/driver/location", coordinates);
+      return await res.json();
+    },
+    onSuccess: (data: TaxiDriver) => {
+      queryClient.setQueryData(["/api/taxi/driver/profile"], data);
+      setLocationState("live");
+      setLocationMessage("Live GPS is updating for nearby riders.");
+    },
+    onError: (error: Error) => {
+      setLocationState("error");
+      setLocationMessage(error.message || "Unable to update your live location.");
     },
   });
 
@@ -99,6 +124,18 @@ export default function TaxiDriverDashboard() {
     },
     onError: (error: Error) => {
       toast({ title: "Error", description: error.message, variant: "destructive" });
+    },
+  });
+
+  const verifyOtpMutation = useMutation({
+    mutationFn: async ({ rideId, otp }: { rideId: string; otp: string }) => verifyRideOtp(rideId, otp),
+    onSuccess: (_ride, variables) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/taxi/driver/rides"] });
+      setOtpValues((current) => ({ ...current, [variables.rideId]: "" }));
+      toast({ title: "OTP verified", description: "You can now start the trip." });
+    },
+    onError: (error: Error) => {
+      toast({ title: "OTP verification failed", description: error.message, variant: "destructive" });
     },
   });
 
@@ -164,6 +201,82 @@ export default function TaxiDriverDashboard() {
   const activeRides = rides.filter((r) => r.status !== "completed" && r.status !== "cancelled");
   const completedRides = rides.filter((r) => r.status === "completed");
 
+  useEffect(() => {
+    if (!isDriverOnline) {
+      if (watchIdRef.current !== null && typeof navigator !== "undefined" && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
+      lastSentRef.current = null;
+      setLocationState("idle");
+      setLocationMessage("Go online to share your live location.");
+      return;
+    }
+
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      setLocationState("error");
+      setLocationMessage("Geolocation is not supported in this browser.");
+      return;
+    }
+
+    const shouldSendLocation = (lat: number, lng: number) => {
+      const previous = lastSentRef.current;
+      const now = Date.now();
+      if (!previous) {
+        return true;
+      }
+
+      const latDelta = Math.abs(previous.lat - lat);
+      const lngDelta = Math.abs(previous.lng - lng);
+      const elapsed = now - previous.timestamp;
+      return latDelta > 0.0001 || lngDelta > 0.0001 || elapsed > 15000;
+    };
+
+    setLocationState("starting");
+    setLocationMessage("Requesting GPS access for live rider visibility...");
+
+    const handlePosition = (position: GeolocationPosition) => {
+      const nextCoordinates = {
+        lat: position.coords.latitude,
+        lng: position.coords.longitude,
+      };
+
+      if (!shouldSendLocation(nextCoordinates.lat, nextCoordinates.lng)) {
+        return;
+      }
+
+      lastSentRef.current = {
+        ...nextCoordinates,
+        timestamp: Date.now(),
+      };
+      updateLocationMutation.mutate(nextCoordinates);
+    };
+
+    const handleError = (error: GeolocationPositionError) => {
+      setLocationState("error");
+      setLocationMessage(error.message || "Unable to read your GPS location.");
+    };
+
+    navigator.geolocation.getCurrentPosition(handlePosition, handleError, {
+      enableHighAccuracy: true,
+      timeout: 10000,
+      maximumAge: 0,
+    });
+
+    watchIdRef.current = navigator.geolocation.watchPosition(handlePosition, handleError, {
+      enableHighAccuracy: true,
+      timeout: 15000,
+      maximumAge: 5000,
+    });
+
+    return () => {
+      if (watchIdRef.current !== null) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
+    };
+  }, [isDriverOnline, updateLocationMutation]);
+
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900 pb-20">
       <div className="sticky top-0 z-50 bg-gradient-to-r from-yellow-400 to-amber-500 px-4 py-3 flex items-center gap-3">
@@ -175,25 +288,34 @@ export default function TaxiDriverDashboard() {
 
       <main className="px-4 py-4 max-w-lg mx-auto">
 
-        <Card className={`p-4 mb-4 ${driver.isOnline ? "bg-green-50 border-green-200" : "bg-gray-50 border-gray-200"}`}>
+        <Card className={`p-4 mb-4 ${isDriverOnline ? "bg-green-50 border-green-200" : "bg-gray-50 border-gray-200"}`}>
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-3">
-              <div className={`w-12 h-12 rounded-full flex items-center justify-center ${driver.isOnline ? "bg-green-100" : "bg-gray-200"}`}>
-                <Power className={`h-6 w-6 ${driver.isOnline ? "text-green-600" : "text-gray-500"}`} />
+              <div className={`w-12 h-12 rounded-full flex items-center justify-center ${isDriverOnline ? "bg-green-100" : "bg-gray-200"}`}>
+                <Power className={`h-6 w-6 ${isDriverOnline ? "text-green-600" : "text-gray-500"}`} />
               </div>
               <div>
                 <p className="font-semibold text-gray-800" data-testid="text-driver-name">{driver.name}</p>
-                <p className={`text-sm font-medium ${driver.isOnline ? "text-green-600" : "text-gray-500"}`} data-testid="text-online-status">
-                  {driver.isOnline ? "Online" : "Offline"}
+                <p className={`text-sm font-medium ${isDriverOnline ? "text-green-600" : "text-gray-500"}`} data-testid="text-online-status">
+                  {isDriverOnline ? "Online" : "Offline"}
                 </p>
               </div>
             </div>
             <Switch
-              checked={!!driver.isOnline}
+              checked={isDriverOnline}
               onCheckedChange={(checked) => toggleOnlineMutation.mutate(checked)}
               disabled={toggleOnlineMutation.isPending}
               data-testid="switch-online"
             />
+          </div>
+          <div className="mt-4 flex items-start gap-3 rounded-xl bg-white/80 px-3 py-2 text-sm text-gray-600">
+            <MapPin className={`mt-0.5 h-4 w-4 flex-shrink-0 ${locationState === "live" ? "text-green-600" : locationState === "error" ? "text-red-500" : "text-gray-400"}`} />
+            <div className="min-w-0">
+              <p className="font-medium text-gray-700" data-testid="text-location-status">
+                {locationState === "live" ? "Location sharing active" : locationState === "starting" ? "Starting location sharing" : locationState === "error" ? "Location sharing error" : "Location sharing idle"}
+              </p>
+              <p className="text-xs text-gray-500" data-testid="text-location-message">{locationMessage}</p>
+            </div>
           </div>
         </Card>
 
@@ -253,6 +375,8 @@ export default function TaxiDriverDashboard() {
                 <div className="space-y-2">
                   {activeRides.slice(0, 3).map((ride) => {
                     const nextStatus = getNextStatus(ride.status || "");
+                    const requiresOtpVerification = nextStatus === "in_ride" && !ride.rideOtpVerifiedAt;
+                    const otpValue = otpValues[ride.id] ?? "";
                     return (
                       <Card key={ride.id} className="p-3" data-testid={`card-active-ride-${ride.id}`}>
                         <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
@@ -273,16 +397,49 @@ export default function TaxiDriverDashboard() {
                             <span className="text-gray-600 line-clamp-1">{ride.dropAddress}</span>
                           </div>
                         </div>
+                        {requiresOtpVerification ? (
+                          <div className="mb-3 rounded-xl border border-amber-200 bg-amber-50 p-3 dark:border-amber-900/40 dark:bg-amber-950/20">
+                            <div className="flex items-center gap-2 text-amber-700 dark:text-amber-300">
+                              <ShieldCheck className="h-4 w-4" />
+                              <p className="text-xs font-semibold">Verify rider OTP before trip start</p>
+                            </div>
+                            <div className="mt-2 flex gap-2">
+                              <Input
+                                value={otpValue}
+                                onChange={(event) => setOtpValues((current) => ({ ...current, [ride.id]: event.target.value.replace(/\D/g, "").slice(0, 6) }))}
+                                placeholder="Enter 6-digit OTP"
+                                inputMode="numeric"
+                                maxLength={6}
+                                data-testid={`input-ride-otp-${ride.id}`}
+                              />
+                              <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => verifyOtpMutation.mutate({ rideId: ride.id, otp: otpValue })}
+                                disabled={verifyOtpMutation.isPending || otpValue.length !== 6}
+                                data-testid={`button-verify-otp-${ride.id}`}
+                              >
+                                {verifyOtpMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+                                Verify
+                              </Button>
+                            </div>
+                          </div>
+                        ) : ride.rideOtpVerifiedAt ? (
+                          <div className="mb-3 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700 dark:border-emerald-900/40 dark:bg-emerald-950/20 dark:text-emerald-300">
+                            <ShieldCheck className="h-4 w-4" />
+                            Rider OTP verified
+                          </div>
+                        ) : null}
                         {nextStatus && (
                           <Button
                             size="sm"
                             className="w-full"
                             onClick={() => updateStatusMutation.mutate({ rideId: ride.id, status: nextStatus })}
-                            disabled={updateStatusMutation.isPending}
+                            disabled={updateStatusMutation.isPending || requiresOtpVerification}
                             data-testid={`button-update-status-${ride.id}`}
                           >
                             {updateStatusMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-                            {getNextStatusLabel(ride.status || "")}
+                            {requiresOtpVerification ? "Verify OTP to Start Ride" : getNextStatusLabel(ride.status || "")}
                           </Button>
                         )}
                       </Card>
@@ -308,6 +465,8 @@ export default function TaxiDriverDashboard() {
               <div className="space-y-3">
                 {activeRides.map((ride) => {
                   const nextStatus = getNextStatus(ride.status || "");
+                  const requiresOtpVerification = nextStatus === "in_ride" && !ride.rideOtpVerifiedAt;
+                  const otpValue = otpValues[ride.id] ?? "";
                   return (
                     <Card key={ride.id} className="p-4" data-testid={`card-current-ride-${ride.id}`}>
                       <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
@@ -350,15 +509,51 @@ export default function TaxiDriverDashboard() {
                           </div>
                         )}
                       </div>
+                      {requiresOtpVerification ? (
+                        <div className="mb-3 rounded-2xl border border-amber-200 bg-amber-50 p-3 dark:border-amber-900/40 dark:bg-amber-950/20">
+                          <div className="flex items-center gap-2 text-amber-700 dark:text-amber-300">
+                            <ShieldCheck className="h-4 w-4" />
+                            <p className="text-sm font-semibold">Rider OTP required for pickup</p>
+                          </div>
+                          <p className="mt-1 text-xs text-amber-700/80 dark:text-amber-300/80">
+                            Ask the rider for the in-app OTP before switching this ride to in progress.
+                          </p>
+                          <div className="mt-3 flex gap-2">
+                            <Input
+                              value={otpValue}
+                              onChange={(event) => setOtpValues((current) => ({ ...current, [ride.id]: event.target.value.replace(/\D/g, "").slice(0, 6) }))}
+                              placeholder="Enter 6-digit OTP"
+                              inputMode="numeric"
+                              maxLength={6}
+                              data-testid={`input-current-ride-otp-${ride.id}`}
+                            />
+                            <Button
+                              type="button"
+                              variant="outline"
+                              onClick={() => verifyOtpMutation.mutate({ rideId: ride.id, otp: otpValue })}
+                              disabled={verifyOtpMutation.isPending || otpValue.length !== 6}
+                              data-testid={`button-current-verify-otp-${ride.id}`}
+                            >
+                              {verifyOtpMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+                              Verify OTP
+                            </Button>
+                          </div>
+                        </div>
+                      ) : ride.rideOtpVerifiedAt ? (
+                        <div className="mb-3 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-700 dark:border-emerald-900/40 dark:bg-emerald-950/20 dark:text-emerald-300">
+                          <ShieldCheck className="h-4 w-4" />
+                          Rider OTP verified. Safe to start the ride.
+                        </div>
+                      ) : null}
                       {nextStatus && (
                         <Button
                           className="w-full"
                           onClick={() => updateStatusMutation.mutate({ rideId: ride.id, status: nextStatus })}
-                          disabled={updateStatusMutation.isPending}
+                          disabled={updateStatusMutation.isPending || requiresOtpVerification}
                           data-testid={`button-status-update-${ride.id}`}
                         >
                           {updateStatusMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-                          {getNextStatusLabel(ride.status || "")}
+                          {requiresOtpVerification ? "Verify OTP to Start Ride" : getNextStatusLabel(ride.status || "")}
                         </Button>
                       )}
                     </Card>
@@ -423,9 +618,13 @@ export default function TaxiDriverDashboard() {
               <h3 className="text-sm font-semibold text-gray-600 mb-4">Driver Profile</h3>
               <div className="space-y-4">
                 <div className="flex items-center gap-3">
-                  <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center">
-                    <User className="h-8 w-8 text-gray-500" />
-                  </div>
+                  {driver.photoUrl ? (
+                    <img src={driver.photoUrl} alt={driver.name} className="h-16 w-16 rounded-full object-cover border border-gray-200" />
+                  ) : (
+                    <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center">
+                      <User className="h-8 w-8 text-gray-500" />
+                    </div>
+                  )}
                   <div>
                     <p className="font-semibold text-gray-800" data-testid="text-profile-name">{driver.name}</p>
                     <div className="flex items-center gap-1">
@@ -433,6 +632,17 @@ export default function TaxiDriverDashboard() {
                       <span className="text-sm text-gray-600" data-testid="text-profile-rating">
                         {driver.rating ? parseFloat(driver.rating).toFixed(1) : "4.5"}
                       </span>
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <Badge className={driver.verificationStatus === "approved" ? "bg-emerald-100 text-emerald-700 border-transparent" : driver.verificationStatus === "rejected" ? "bg-red-100 text-red-700 border-transparent" : "bg-amber-100 text-amber-700 border-transparent"}>
+                        {driver.verificationStatus === "approved" ? "Verified driver" : driver.verificationStatus === "rejected" ? "Verification rejected" : "Verification pending"}
+                      </Badge>
+                      {driver.verificationBadgeLabel ? (
+                        <Badge variant="outline" className="gap-1">
+                          <ShieldCheck className="h-3.5 w-3.5" />
+                          {driver.verificationBadgeLabel}
+                        </Badge>
+                      ) : null}
                     </div>
                   </div>
                 </div>
@@ -465,6 +675,26 @@ export default function TaxiDriverDashboard() {
                       </div>
                     </div>
                   )}
+                  <div className="flex items-center gap-3">
+                    <ShieldCheck className="h-4 w-4 text-gray-400" />
+                    <div>
+                      <p className="text-xs text-gray-400">Safety Checks</p>
+                      <p className="text-sm text-gray-700">
+                        {driver.documentsApproved ? "Documents approved" : "Documents pending"} · {driver.backgroundCheckCompleted ? "Background check complete" : "Background check pending"}
+                      </p>
+                    </div>
+                  </div>
+                  {typeof driver.currentLat === "number" && typeof driver.currentLng === "number" ? (
+                    <div className="flex items-center gap-3">
+                      <Navigation className="h-4 w-4 text-gray-400" />
+                      <div>
+                        <p className="text-xs text-gray-400">Last Shared Coordinates</p>
+                        <p className="text-sm text-gray-700" data-testid="text-profile-coordinates">
+                          {driver.currentLat.toFixed(5)}, {driver.currentLng.toFixed(5)}
+                        </p>
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
               </div>
             </Card>

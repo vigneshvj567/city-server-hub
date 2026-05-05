@@ -5,6 +5,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AuthProvider } from "@/hooks/use-auth";
+import { DeliveryLocationProvider } from "@/hooks/use-delivery-location";
 import { LocationProvider } from "@/hooks/use-location";
 import { ProtectedRoute, AdminRoute, VendorRoute } from "@/lib/protected-route";
 import SplashScreen from "@/components/SplashScreen";
@@ -16,6 +17,7 @@ import WishlistPage from "@/pages/wishlist-page";
 import CheckoutPage from "@/pages/checkout-page";
 import OrdersPage from "@/pages/orders-page";
 import ProfilePage from "@/pages/profile-page";
+import EmergencyContactsPage from "@/pages/emergency-contacts-page";
 import AuthPage from "@/pages/auth-page";
 import AdminDashboard from "@/pages/admin/index";
 import AdminProductsPage from "@/pages/admin/products-page";
@@ -24,6 +26,7 @@ import AdminOrdersPage from "@/pages/admin/orders-page";
 import AdminOrderDetailPage from "@/pages/admin/order-detail-page";
 import AdminBannersPage from "@/pages/admin/banners-page";
 import AdminCategoryAdsPage from "@/pages/admin/category-ads-page";
+import AdminDeliveryHubsPage from "@/pages/admin/delivery-hubs-page";
 import AdminServicesPage from "@/pages/admin/services-page";
 import ProductDetailPage from "@/pages/product-detail-page";
 import AddressesPage from "@/pages/addresses-page";
@@ -59,6 +62,7 @@ import TaxiHomePage from "@/pages/taxi/taxi-home-page";
 import TaxiBookingPage from "@/pages/taxi/taxi-booking-page";
 import TaxiRidesPage from "@/pages/taxi/taxi-rides-page";
 import TaxiDriverDashboard from "@/pages/taxi/taxi-driver-dashboard";
+import TaxiPublicTrackingPage from "@/pages/taxi/taxi-public-tracking-page";
 import MovingHomePage from "@/pages/moving/moving-home-page";
 import MovingVehiclesPage from "@/pages/moving/moving-vehicles-page";
 import MovingBookingsPage from "@/pages/moving/moving-bookings-page";
@@ -67,6 +71,7 @@ import FoodHomePage from "@/pages/food/food-home-page";
 import FoodRestaurantPage from "@/pages/food/food-restaurant-page";
 import FoodCartPage from "@/pages/food/food-cart-page";
 import FoodOrdersPage from "@/pages/food/food-orders-page";
+import MealSubscriptionPage from "@/pages/food/meal-subscription-page";
 import RestaurantDashboard from "@/pages/food/restaurant-dashboard";
 import HotelHomePage from "@/pages/hotel/hotel-home-page";
 import HotelSearchPage from "@/pages/hotel/hotel-search-page";
@@ -83,6 +88,7 @@ function AppRouter() {
       <Route path="/cart" component={CartPage} />
       <Route path="/wishlist" component={WishlistPage} />
       <Route path="/profile" component={ProfilePage} />
+      <ProtectedRoute path="/profile/safety" component={EmergencyContactsPage} />
       <Route path="/vendors" component={VendorApplicationPage} />
       <Route path="/auth" component={AuthPage} />
       <Route path="/login" component={AuthPage} />
@@ -101,6 +107,7 @@ function AppRouter() {
       <AdminRoute path="/admin/orders" component={AdminOrdersPage} />
       <AdminRoute path="/admin/banners" component={AdminBannersPage} />
       <AdminRoute path="/admin/category-ads" component={AdminCategoryAdsPage} />
+      <AdminRoute path="/admin/delivery-hubs" component={AdminDeliveryHubsPage} />
       <AdminRoute path="/admin/services" component={AdminServicesPage} />
       <AdminRoute path="/admin/vendors" component={AdminVendorsPage} />
       <AdminRoute path="/admin/ecom" component={AdminEcomDashboardPage} />
@@ -126,6 +133,7 @@ function AppRouter() {
       <ProtectedRoute path="/moving/bookings" component={MovingBookingsPage} />
       <VendorRoute path="/moving/driver" component={DriverDashboard} />
       <Route path="/taxi" component={TaxiHomePage} />
+      <Route path="/taxi/track/:token" component={TaxiPublicTrackingPage} />
       <ProtectedRoute path="/taxi/booking/:id" component={TaxiBookingPage} />
       <ProtectedRoute path="/taxi/rides" component={TaxiRidesPage} />
       <VendorRoute path="/taxi/driver" component={TaxiDriverDashboard} />
@@ -135,6 +143,7 @@ function AppRouter() {
       <ProtectedRoute path="/services/bookings" component={ServicesBookingsPage} />
       <VendorRoute path="/services/provider" component={ProviderDashboard} />
       <Route path="/food" component={FoodHomePage} />
+      <Route path="/food/meal-subscription" component={MealSubscriptionPage} />
       <Route path="/food/restaurant/:id" component={FoodRestaurantPage} />
       <Route path="/food/cart" component={FoodCartPage} />
       <ProtectedRoute path="/food/orders" component={FoodOrdersPage} />
@@ -155,15 +164,17 @@ function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
-        <LocationProvider>
-          <TooltipProvider>
-            {showSplash && (
-              <SplashScreen onComplete={() => setShowSplash(false)} duration={2500} />
-            )}
-            <Toaster />
-            <AppRouter />
-          </TooltipProvider>
-        </LocationProvider>
+        <DeliveryLocationProvider>
+          <LocationProvider>
+            <TooltipProvider>
+              {showSplash && (
+                <SplashScreen onComplete={() => setShowSplash(false)} duration={2500} />
+              )}
+              <Toaster />
+              <AppRouter />
+            </TooltipProvider>
+          </LocationProvider>
+        </DeliveryLocationProvider>
       </AuthProvider>
     </QueryClientProvider>
   );

@@ -2,14 +2,17 @@ import { useState, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation } from "wouter";
 import {
-  Search, Star, Clock, ChevronLeft, ChevronRight, Leaf, UtensilsCrossed,
-  Zap, Tag, Salad, Drumstick, Percent, Flame, Coffee, Pizza, Soup
+  Star, Clock, ChevronLeft, ChevronRight, Leaf, UtensilsCrossed,
+  Zap, Tag, Salad, Drumstick, Percent, Flame, Coffee, Pizza, Soup, CalendarDays
 } from "lucide-react";
 import { BottomNav } from "@/components/BottomNav";
-import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
+import { FoodImageSearchBar } from "@/components/food/FoodImageSearchBar";
+import { FoodRecommendationSection } from "@/components/food/FoodRecommendationSection";
+import { useFoodRecommendations } from "@/hooks/use-food-recommendations";
+import { useLocation as useGeoLocation } from "@/hooks/use-location";
+import { recordFoodSearch } from "@/lib/food-personalization";
 import type { FoodRestaurant } from "@shared/schema";
 
 const quickActions = [
@@ -19,6 +22,7 @@ const quickActions = [
   { label: "Non-Veg", icon: Drumstick, filter: "non-veg", bg: "from-red-400 to-rose-500" },
   { label: "Healthy", icon: Salad, filter: "Healthy", bg: "from-teal-400 to-green-500" },
   { label: "Offers", icon: Tag, filter: "offers", bg: "from-purple-400 to-violet-500" },
+  { label: "Meal Subscription", icon: CalendarDays, filter: "meal-subscription", bg: "from-amber-400 via-fuchsia-500 to-violet-600" },
 ];
 
 const cuisineFilters = [
@@ -77,7 +81,7 @@ function QuickActionStrip({ onFilter, active }: { onFilter: (f: string) => void;
         <button
           key={action.label}
           onClick={() => onFilter(action.filter)}
-          className="flex flex-col items-center gap-1.5 flex-shrink-0"
+          className="flex flex-col items-center gap-1.5 flex-shrink-0 transition-transform duration-150 active:scale-95"
           data-testid={`button-quick-${action.label.toLowerCase().replace(/\s+/g, "-")}`}
         >
           <div className={`w-14 h-14 rounded-2xl flex items-center justify-center shadow-sm transition-all ${active === action.filter ? "ring-2 ring-orange-400 ring-offset-2 bg-gradient-to-br " + action.bg : "bg-gradient-to-br " + action.bg}`}>
@@ -323,14 +327,58 @@ export default function FoodHomePage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCuisine, setSelectedCuisine] = useState("All");
   const [, setLocation] = useLocation();
+  const geoLocation = useGeoLocation();
+  const normalizedSearchQuery = searchQuery.trim();
+  const isSearchActive = normalizedSearchQuery.length > 0;
+
+  const { sections: recommendationSections } = useFoodRecommendations({
+    lat: geoLocation.latitude,
+    lng: geoLocation.longitude,
+    enabled: !isSearchActive,
+  });
+
+  useEffect(() => {
+    if (!isSearchActive) {
+      return;
+    }
+
+    const timeoutId = window.setTimeout(() => {
+      recordFoodSearch(normalizedSearchQuery);
+    }, 500);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [isSearchActive, normalizedSearchQuery]);
 
   const { data: restaurants = [], isLoading } = useQuery<FoodRestaurant[]>({
-    queryKey: ["/api/food/restaurants"],
+    queryKey: ["food-restaurants", normalizedSearchQuery],
+    queryFn: async () => {
+      const params = new URLSearchParams();
+
+      if (normalizedSearchQuery) {
+        params.set("search", normalizedSearchQuery);
+      }
+
+      const response = await fetch(
+        `/api/food/restaurants${params.toString() ? `?${params.toString()}` : ""}`,
+        { credentials: "include" },
+      );
+
+      if (!response.ok) {
+        throw new Error("Failed to fetch restaurants");
+      }
+
+      return response.json();
+    },
   });
 
   const [activeQuickAction, setActiveQuickAction] = useState<string | null>(null);
 
   const handleQuickFilter = (filter: string) => {
+    if (filter === "meal-subscription") {
+      setLocation("/food/meal-subscription");
+      return;
+    }
+
     if (activeQuickAction === filter) {
       setActiveQuickAction(null);
       setSelectedCuisine("All");
@@ -346,8 +394,8 @@ export default function FoodHomePage() {
 
   const filtered = restaurants.filter((r) => {
     if (!r.isActive) return false;
-    if (searchQuery) {
-      const q = searchQuery.toLowerCase();
+    if (normalizedSearchQuery) {
+      const q = normalizedSearchQuery.toLowerCase();
       const nameMatch = r.name.toLowerCase().includes(q);
       const cuisineMatch = ((r.cuisine as string[]) || []).some((c) =>
         c.toLowerCase().includes(q)
@@ -380,23 +428,25 @@ export default function FoodHomePage() {
       </header>
 
       <main className="px-4 py-4 max-w-lg mx-auto space-y-5">
-        <form onSubmit={(e) => e.preventDefault()} className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
-          <Input
-            type="search"
-            placeholder="Search restaurants or cuisines..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="pl-10 bg-white border-gray-200"
-            data-testid="input-food-search"
-          />
-        </form>
+        <FoodImageSearchBar value={searchQuery} onValueChange={setSearchQuery} />
 
         <QuickActionStrip onFilter={handleQuickFilter} active={activeQuickAction} />
 
-        <HeroBanner />
+        {isSearchActive ? (
+          <div className="rounded-xl border border-orange-100 bg-orange-50 px-4 py-3" data-testid="food-search-summary">
+            <p className="text-xs font-semibold uppercase tracking-[0.18em] text-orange-500">Search Results</p>
+            <div className="mt-1 flex items-center justify-between gap-3">
+              <p className="text-sm font-semibold text-gray-800">
+                Results for "{normalizedSearchQuery}"
+              </p>
+              <span className="text-xs text-gray-500">{filtered.length} places</span>
+            </div>
+          </div>
+        ) : (
+          <HeroBanner />
+        )}
 
-        <OffersRow />
+        {!isSearchActive ? <OffersRow /> : null}
 
         {isLoading ? (
           <div className="space-y-4">
@@ -412,17 +462,32 @@ export default function FoodHomePage() {
           </div>
         ) : (
           <>
-            <SpotlightSection restaurants={restaurants} />
+            {!isSearchActive
+              ? recommendationSections.map((section) => (
+                  <FoodRecommendationSection
+                    key={section.key}
+                    title={section.title}
+                    subtitle={section.subtitle}
+                    items={section.items}
+                    lat={geoLocation.latitude}
+                    lng={geoLocation.longitude}
+                  />
+                ))
+              : null}
 
-            <RestaurantsYouLove restaurants={restaurants} />
+            {!isSearchActive ? <SpotlightSection restaurants={restaurants} /> : null}
 
-            <CouponsSection />
+            {!isSearchActive ? <RestaurantsYouLove restaurants={restaurants} /> : null}
 
-            <PopularCuisines onFilter={(cuisine) => setSelectedCuisine(cuisine)} />
+            {!isSearchActive ? <CouponsSection /> : null}
+
+            {!isSearchActive ? <PopularCuisines onFilter={(cuisine) => setSelectedCuisine(cuisine)} /> : null}
 
             <div id="all-restaurants">
               <div className="flex items-center justify-between mb-3">
-                <h2 className="text-base font-bold text-gray-800" data-testid="text-all-restaurants-heading">All Restaurants</h2>
+                <h2 className="text-base font-bold text-gray-800" data-testid="text-all-restaurants-heading">
+                  {isSearchActive ? "Matching Restaurants" : "All Restaurants"}
+                </h2>
                 <span className="text-xs text-gray-400">{filtered.length} places</span>
               </div>
 

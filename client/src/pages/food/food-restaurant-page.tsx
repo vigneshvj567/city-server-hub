@@ -1,32 +1,23 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation, useParams } from "wouter";
-import { Star, Clock, ChevronLeft, Plus, Minus, ShoppingBag, Leaf, CircleDot } from "lucide-react";
+import { Star, Clock, ChevronLeft, Plus, Minus, ShoppingBag, Leaf, CircleDot, MessageSquareMore } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { FoodRestaurant, FoodMenuItem } from "@shared/schema";
+import { FoodDynamicPrice } from "@/components/food/FoodDynamicPrice";
+import { FoodMenuItemDetailDialog } from "@/components/food/FoodMenuItemDetailDialog";
+import { useLocation as useGeoLocation } from "@/hooks/use-location";
+import { postFoodDemandSignal, useFoodDynamicPrices } from "@/hooks/use-food-dynamic-price";
+import { FOOD_CART_UPDATED_EVENT, addFoodCartItem, loadFoodCart, snapshotFoodCartItem, updateFoodCartQuantity } from "@/lib/food-cart";
+import { recordViewedFoodItem } from "@/lib/food-personalization";
 
 interface CartEntry {
   item: FoodMenuItem;
   quantity: number;
-}
-
-const FOOD_CART_KEY = "citybell_food_cart";
-
-function loadCart(): CartEntry[] {
-  try {
-    const raw = localStorage.getItem(FOOD_CART_KEY);
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveCart(cart: CartEntry[]) {
-  localStorage.setItem(FOOD_CART_KEY, JSON.stringify(cart));
 }
 
 function MenuItemCard({
@@ -34,81 +25,149 @@ function MenuItemCard({
   quantity,
   onAdd,
   onRemove,
+  onOpenDetails,
+  lat,
+  lng,
 }: {
   item: FoodMenuItem;
   quantity: number;
   onAdd: () => void;
   onRemove: () => void;
+  onOpenDetails: () => void;
+  lat?: number | null;
+  lng?: number | null;
 }) {
-  const price = parseFloat(item.price);
+  const itemRating = Number(item.rating ?? 0);
+  const itemReviewCount = Number(item.reviewCount ?? 0);
+  const [detailsOpen, setDetailsOpen] = useState(false);
 
   return (
-    <div
-      className="flex gap-3 py-3 border-b border-gray-100 last:border-0"
-      data-testid={`menu-item-${item.id}`}
-    >
-      <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-1.5 mb-1">
-          {item.isVeg ? (
-            <div className="w-4 h-4 border-2 border-green-600 rounded-sm flex items-center justify-center flex-shrink-0">
-              <CircleDot className="h-2.5 w-2.5 text-green-600" />
-            </div>
+    <>
+      <div
+        className="flex gap-3 py-3 border-b border-gray-100 last:border-0"
+        data-testid={`menu-item-${item.id}`}
+      >
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-1.5 mb-1">
+            {item.isVeg ? (
+              <div className="w-4 h-4 border-2 border-green-600 rounded-sm flex items-center justify-center flex-shrink-0">
+                <CircleDot className="h-2.5 w-2.5 text-green-600" />
+              </div>
+            ) : (
+              <div className="w-4 h-4 border-2 border-red-600 rounded-sm flex items-center justify-center flex-shrink-0">
+                <CircleDot className="h-2.5 w-2.5 text-red-600" />
+              </div>
+            )}
+            <button
+              type="button"
+              className="min-w-0 text-left"
+              onClick={() => {
+                onOpenDetails();
+                setDetailsOpen(true);
+              }}
+              data-testid={`button-menu-details-${item.id}`}
+            >
+              <h4 className="font-medium text-sm text-gray-800 truncate" data-testid={`text-menu-name-${item.id}`}>
+                {item.name}
+              </h4>
+            </button>
+          </div>
+          <div data-testid={`text-menu-price-${item.id}`}>
+            <FoodDynamicPrice
+              itemId={item.id}
+              fallbackBasePrice={parseFloat(String(item.price))}
+              lat={lat}
+              lng={lng}
+              compact
+              showRuleSummary={false}
+            />
+          </div>
+          {item.description && (
+            <p className="text-xs text-gray-400 mt-1 line-clamp-2">{item.description}</p>
+          )}
+          <div className="mt-2 flex items-center gap-3 flex-wrap">
+            <button
+              type="button"
+              onClick={() => {
+                onOpenDetails();
+                setDetailsOpen(true);
+              }}
+              className="inline-flex items-center gap-1 text-xs font-medium text-orange-600 hover:text-orange-700"
+            >
+              <MessageSquareMore className="h-3.5 w-3.5" />
+              Details & reviews
+            </button>
+            {itemReviewCount > 0 ? (
+              <div className="flex items-center gap-1 text-xs text-gray-500">
+                <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
+                <span>{itemRating.toFixed(1)}</span>
+                <span>({itemReviewCount})</span>
+              </div>
+            ) : (
+              <span className="text-xs text-gray-400">No reviews yet</span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-col items-center gap-2 flex-shrink-0">
+          {item.image && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenDetails();
+                setDetailsOpen(true);
+              }}
+              className="w-20 h-20 rounded-md overflow-hidden bg-gray-100"
+            >
+              <img src={item.image} alt={item.name} className="w-full h-full object-cover" loading="lazy" />
+            </button>
+          )}
+          {quantity === 0 ? (
+            <Button
+              size="sm"
+              variant="outline"
+              className="border-orange-500 text-orange-500"
+              onClick={onAdd}
+              data-testid={`button-add-${item.id}`}
+            >
+              ADD
+            </Button>
           ) : (
-            <div className="w-4 h-4 border-2 border-red-600 rounded-sm flex items-center justify-center flex-shrink-0">
-              <CircleDot className="h-2.5 w-2.5 text-red-600" />
+            <div className="flex items-center gap-2 bg-orange-500 rounded-md px-1">
+              <button onClick={onRemove} className="p-1 text-white" data-testid={`button-minus-${item.id}`}>
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+              <span className="text-white text-sm font-semibold min-w-[16px] text-center" data-testid={`text-qty-${item.id}`}>
+                {quantity}
+              </span>
+              <button onClick={onAdd} className="p-1 text-white" data-testid={`button-plus-${item.id}`}>
+                <Plus className="h-3.5 w-3.5" />
+              </button>
             </div>
           )}
-          <h4 className="font-medium text-sm text-gray-800 truncate" data-testid={`text-menu-name-${item.id}`}>
-            {item.name}
-          </h4>
         </div>
-        <p className="text-sm font-semibold text-gray-900" data-testid={`text-menu-price-${item.id}`}>
-          ₹{price.toFixed(0)}
-        </p>
-        {item.description && (
-          <p className="text-xs text-gray-400 mt-1 line-clamp-2">{item.description}</p>
-        )}
       </div>
 
-      <div className="flex flex-col items-center gap-1 flex-shrink-0">
-        {item.image && (
-          <div className="w-20 h-20 rounded-md overflow-hidden bg-gray-100">
-            <img src={item.image} alt={item.name} className="w-full h-full object-cover" loading="lazy" />
-          </div>
-        )}
-        {quantity === 0 ? (
-          <Button
-            size="sm"
-            variant="outline"
-            className="border-orange-500 text-orange-500"
-            onClick={onAdd}
-            data-testid={`button-add-${item.id}`}
-          >
-            ADD
-          </Button>
-        ) : (
-          <div className="flex items-center gap-2 bg-orange-500 rounded-md px-1">
-            <button onClick={onRemove} className="p-1 text-white" data-testid={`button-minus-${item.id}`}>
-              <Minus className="h-3.5 w-3.5" />
-            </button>
-            <span className="text-white text-sm font-semibold min-w-[16px] text-center" data-testid={`text-qty-${item.id}`}>
-              {quantity}
-            </span>
-            <button onClick={onAdd} className="p-1 text-white" data-testid={`button-plus-${item.id}`}>
-              <Plus className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        )}
-      </div>
-    </div>
+      <FoodMenuItemDetailDialog
+        item={item}
+        quantity={quantity}
+        open={detailsOpen}
+        onOpenChange={setDetailsOpen}
+        onAdd={onAdd}
+        onRemove={onRemove}
+        lat={lat}
+        lng={lng}
+      />
+    </>
   );
 }
 
 export default function FoodRestaurantPage() {
   const params = useParams<{ id: string }>();
   const [, setLocation] = useLocation();
+  const geoLocation = useGeoLocation();
   const [vegOnly, setVegOnly] = useState(false);
-  const [cart, setCart] = useState<CartEntry[]>(loadCart);
+  const [cart, setCart] = useState<CartEntry[]>(loadFoodCart);
 
   const { data, isLoading } = useQuery<FoodRestaurant & { menu: FoodMenuItem[] }>({
     queryKey: ["/api/food/restaurants", params.id],
@@ -117,9 +176,36 @@ export default function FoodRestaurantPage() {
   const restaurant = data;
   const menu = data?.menu || [];
 
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+
+    const syncCart = () => setCart(loadFoodCart());
+    window.addEventListener(FOOD_CART_UPDATED_EVENT, syncCart);
+    window.addEventListener("storage", syncCart);
+
+    return () => {
+      window.removeEventListener(FOOD_CART_UPDATED_EVENT, syncCart);
+      window.removeEventListener("storage", syncCart);
+    };
+  }, []);
+
   const categories = Array.from(new Set(menu.map((m) => m.category || "Main Course")));
 
   const filteredMenu = vegOnly ? menu.filter((m) => m.isVeg) : menu;
+  const menuDynamicPrices = useFoodDynamicPrices(
+    menu.map((item) => ({
+      itemId: item.id,
+      fallbackBasePrice: parseFloat(String(item.price)),
+    })),
+    geoLocation.latitude,
+    geoLocation.longitude,
+  );
+
+  const getCurrentPrice = (item: FoodMenuItem) => {
+    return menuDynamicPrices.get(item.id)?.dynamicPrice ?? parseFloat(String(item.price));
+  };
 
   const getQty = (itemId: string) => {
     const entry = cart.find((c) => c.item.id === itemId);
@@ -127,36 +213,20 @@ export default function FoodRestaurantPage() {
   };
 
   const addItem = (item: FoodMenuItem) => {
-    setCart((prev) => {
-      const existing = prev.find((c) => c.item.id === item.id);
-      let next: CartEntry[];
-      if (existing) {
-        next = prev.map((c) =>
-          c.item.id === item.id ? { ...c, quantity: c.quantity + 1 } : c
-        );
-      } else {
-        next = [...prev, { item, quantity: 1 }];
-      }
-      saveCart(next);
-      return next;
-    });
+    const result = addFoodCartItem(snapshotFoodCartItem(item, getCurrentPrice(item)));
+    setCart(result.cart);
+    void postFoodDemandSignal(item.id, "add_to_cart");
   };
 
   const removeItem = (itemId: string) => {
-    setCart((prev) => {
-      let next = prev
-        .map((c) => (c.item.id === itemId ? { ...c, quantity: c.quantity - 1 } : c))
-        .filter((c) => c.quantity > 0);
-      saveCart(next);
-      return next;
-    });
+    setCart(updateFoodCartQuantity(itemId, -1));
   };
 
   const cartForRestaurant = restaurant
     ? cart.filter((c) => c.item.restaurantId === restaurant.id)
     : [];
   const cartTotal = cartForRestaurant.reduce(
-    (sum, c) => sum + parseFloat(c.item.price) * c.quantity,
+    (sum, c) => sum + getCurrentPrice(c.item) * c.quantity,
     0
   );
   const cartCount = cartForRestaurant.reduce((sum, c) => sum + c.quantity, 0);
@@ -190,6 +260,24 @@ export default function FoodRestaurantPage() {
 
   const rating = parseFloat(restaurant.rating || "4.0");
   const cuisines = (restaurant.cuisine as string[]) || [];
+
+  const trackItemView = (item: FoodMenuItem) => {
+    recordViewedFoodItem({
+      id: item.id,
+      restaurantId: restaurant.id,
+      restaurantName: restaurant.name,
+      name: item.name,
+      image: item.image,
+      price: getCurrentPrice(item),
+      rating: Number(item.rating ?? 0),
+      reviewCount: Number(item.reviewCount ?? 0),
+      category: item.category,
+      cuisine: cuisines,
+      isVeg: item.isVeg,
+      isSpicy: item.isSpicy,
+    });
+    void postFoodDemandSignal(item.id, "view");
+  };
 
   return (
     <div className="min-h-screen bg-gray-50 pb-24">
@@ -262,8 +350,14 @@ export default function FoodRestaurantPage() {
                     key={item.id}
                     item={item}
                     quantity={getQty(item.id)}
-                    onAdd={() => addItem(item)}
+                    onAdd={() => {
+                      trackItemView(item);
+                      addItem(item);
+                    }}
                     onRemove={() => removeItem(item.id)}
+                    onOpenDetails={() => trackItemView(item)}
+                    lat={geoLocation.latitude}
+                    lng={geoLocation.longitude}
                   />
                 ))}
               </Card>

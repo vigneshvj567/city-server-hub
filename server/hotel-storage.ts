@@ -1,183 +1,287 @@
 import {
-  hotels,
-  hotelRooms,
-  hotelBookings,
-  users,
-  type Hotel,
+  Hotel,
+  HotelRoom,
+  HotelBooking,
+  User,
   type InsertHotel,
-  type HotelRoom,
   type InsertHotelRoom,
-  type HotelBooking,
   type InsertHotelBooking,
+  generateId,
 } from "@shared/schema";
-import { db } from "./db";
-import { eq, and, desc, ilike, gte, lte, count, sum } from "drizzle-orm";
 
 export interface IHotelStorage {
-  getHotels(filters?: { city?: string; stars?: number; minPrice?: number; maxPrice?: number; search?: string }): Promise<Hotel[]>;
-  getHotel(id: string): Promise<Hotel | undefined>;
-  createHotel(hotel: InsertHotel): Promise<Hotel>;
-  updateHotel(id: string, hotel: Partial<InsertHotel>): Promise<Hotel | undefined>;
+  getHotels(filters?: { city?: string; stars?: number; minPrice?: number; maxPrice?: number; search?: string; amenities?: string[]; propertyTypes?: string[] }): Promise<any[]>;
+  getHotel(id: string): Promise<any | undefined>;
+  createHotel(hotel: InsertHotel): Promise<any>;
+  updateHotel(id: string, hotel: Partial<InsertHotel>): Promise<any | undefined>;
   deleteHotel(id: string): Promise<void>;
-  getAllHotels(): Promise<Hotel[]>;
-  getHotelsByManager(managerId: string): Promise<Hotel[]>;
+  getAllHotels(): Promise<any[]>;
+  getHotelsByManager(managerId: string): Promise<any[]>;
 
-  getHotelRooms(hotelId: string): Promise<HotelRoom[]>;
-  getHotelRoom(id: string): Promise<HotelRoom | undefined>;
-  createHotelRoom(room: InsertHotelRoom): Promise<HotelRoom>;
-  updateHotelRoom(id: string, room: Partial<InsertHotelRoom>): Promise<HotelRoom | undefined>;
+  getHotelRooms(hotelId: string): Promise<any[]>;
+  getHotelRoom(id: string): Promise<any | undefined>;
+  createHotelRoom(room: InsertHotelRoom): Promise<any>;
+  updateHotelRoom(id: string, room: Partial<InsertHotelRoom>): Promise<any | undefined>;
   deleteHotelRoom(id: string): Promise<void>;
 
-  getHotelBookings(hotelId: string): Promise<HotelBooking[]>;
-  getUserHotelBookings(userId: string): Promise<(HotelBooking & { hotelName?: string; roomName?: string })[]>;
-  getHotelBooking(id: string): Promise<HotelBooking | undefined>;
-  createHotelBooking(booking: InsertHotelBooking): Promise<HotelBooking>;
-  updateHotelBookingStatus(id: string, status: string): Promise<HotelBooking | undefined>;
-  getAllHotelBookings(): Promise<(HotelBooking & { hotelName?: string; roomName?: string; guestUsername?: string })[]>;
+  getHotelBookings(hotelId: string): Promise<any[]>;
+  getUserHotelBookings(userId: string): Promise<(any & { hotelName?: string; roomName?: string })[]>;
+  getHotelBooking(id: string): Promise<any | undefined>;
+  createHotelBooking(booking: InsertHotelBooking): Promise<any>;
+  updateHotelBookingStatus(id: string, status: string): Promise<any | undefined>;
+  getAllHotelBookings(): Promise<(any & { hotelName?: string; roomName?: string; guestUsername?: string })[]>;
 }
 
 export class HotelStorage implements IHotelStorage {
-  async getHotels(filters?: { city?: string; stars?: number; minPrice?: number; maxPrice?: number; search?: string }): Promise<Hotel[]> {
-    const conditions = [eq(hotels.isActive, true)];
-
-    if (filters?.city) {
-      conditions.push(ilike(hotels.city, `%${filters.city}%`));
+  private generateOrderNumber(): string {
+    const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let result = "HB";
+    for (let i = 0; i < 6; i++) {
+      result += chars.charAt(Math.floor(Math.random() * chars.length));
     }
-    if (filters?.stars) {
-      conditions.push(eq(hotels.starRating, filters.stars));
-    }
-    if (filters?.search) {
-      conditions.push(ilike(hotels.name, `%${filters.search}%`));
-    }
-
-    return db.select().from(hotels).where(and(...conditions)).orderBy(desc(hotels.rating));
+    return result;
   }
 
-  async getHotel(id: string): Promise<Hotel | undefined> {
-    const [hotel] = await db.select().from(hotels).where(eq(hotels.id, id));
-    return hotel || undefined;
+  async getHotels(filters?: { city?: string; stars?: number; minPrice?: number; maxPrice?: number; search?: string; amenities?: string[]; propertyTypes?: string[] }): Promise<any[]> {
+    try {
+      const query: any = { isActive: true };
+
+      if (filters?.city) {
+        query.city = { $regex: filters.city, $options: "i" };
+      }
+
+      if (filters?.search) {
+        query.$or = [
+          { name: { $regex: filters.search, $options: "i" } },
+          { city: { $regex: filters.search, $options: "i" } },
+          { address: { $regex: filters.search, $options: "i" } },
+          { propertyType: { $regex: filters.search, $options: "i" } },
+        ];
+      }
+
+      if (filters?.stars) {
+        query.starRating = filters.stars;
+      }
+
+      if (filters?.amenities && filters.amenities.length > 0) {
+        query.amenities = { $all: filters.amenities };
+      }
+
+      if (filters?.propertyTypes && filters.propertyTypes.length > 0) {
+        query.propertyType = { $in: filters.propertyTypes };
+      }
+
+      let hotels = await Hotel.find(query).sort({ rating: -1 });
+
+      if (filters?.minPrice || filters?.maxPrice) {
+        hotels = hotels.filter((h) => {
+          // Filter by price range if needed based on room prices
+          return true; // Simplified for now
+        });
+      }
+
+      return hotels;
+    } catch (error) {
+      console.error("Error fetching hotels:", error);
+      return [];
+    }
   }
 
-  async createHotel(hotel: InsertHotel): Promise<Hotel> {
-    const [created] = await db.insert(hotels).values(hotel).returning();
-    return created;
+  async getHotel(id: string): Promise<any | undefined> {
+    try {
+      return await Hotel.findById(id);
+    } catch (error) {
+      console.error("Error fetching hotel:", error);
+      return undefined;
+    }
   }
 
-  async updateHotel(id: string, hotel: Partial<InsertHotel>): Promise<Hotel | undefined> {
-    const [updated] = await db.update(hotels).set(hotel).where(eq(hotels.id, id)).returning();
-    return updated || undefined;
+  async createHotel(hotel: InsertHotel): Promise<any> {
+    try {
+      const newHotel = new Hotel({
+        _id: generateId("hotel"),
+        ...hotel,
+      });
+      return await newHotel.save();
+    } catch (error) {
+      console.error("Error creating hotel:", error);
+      throw error;
+    }
+  }
+
+  async updateHotel(id: string, hotel: Partial<InsertHotel>): Promise<any | undefined> {
+    try {
+      return await Hotel.findByIdAndUpdate(id, hotel, { new: true });
+    } catch (error) {
+      console.error("Error updating hotel:", error);
+      return undefined;
+    }
   }
 
   async deleteHotel(id: string): Promise<void> {
-    await db.delete(hotels).where(eq(hotels.id, id));
+    try {
+      await HotelRoom.deleteMany({ hotelId: id });
+      await HotelBooking.deleteMany({ hotelId: id });
+      await Hotel.findByIdAndDelete(id);
+    } catch (error) {
+      console.error("Error deleting hotel:", error);
+      throw error;
+    }
   }
 
-  async getAllHotels(): Promise<Hotel[]> {
-    return db.select().from(hotels).orderBy(desc(hotels.rating));
+  async getAllHotels(): Promise<any[]> {
+    try {
+      return await Hotel.find().sort({ rating: -1 });
+    } catch (error) {
+      console.error("Error fetching all hotels:", error);
+      return [];
+    }
   }
 
-  async getHotelsByManager(managerId: string): Promise<Hotel[]> {
-    return db.select().from(hotels).where(eq(hotels.managerId, managerId));
+  async getHotelsByManager(managerId: string): Promise<any[]> {
+    try {
+      return await Hotel.find({ managerId });
+    } catch (error) {
+      console.error("Error fetching hotels by manager:", error);
+      return [];
+    }
   }
 
-  async getHotelRooms(hotelId: string): Promise<HotelRoom[]> {
-    return db.select().from(hotelRooms).where(eq(hotelRooms.hotelId, hotelId));
+  async getHotelRooms(hotelId: string): Promise<any[]> {
+    try {
+      return await HotelRoom.find({ hotelId, isAvailable: true });
+    } catch (error) {
+      console.error("Error fetching hotel rooms:", error);
+      return [];
+    }
   }
 
-  async getHotelRoom(id: string): Promise<HotelRoom | undefined> {
-    const [room] = await db.select().from(hotelRooms).where(eq(hotelRooms.id, id));
-    return room || undefined;
+  async getHotelRoom(id: string): Promise<any | undefined> {
+    try {
+      return await HotelRoom.findById(id);
+    } catch (error) {
+      console.error("Error fetching hotel room:", error);
+      return undefined;
+    }
   }
 
-  async createHotelRoom(room: InsertHotelRoom): Promise<HotelRoom> {
-    const [created] = await db.insert(hotelRooms).values(room).returning();
-    return created;
+  async createHotelRoom(room: InsertHotelRoom): Promise<any> {
+    try {
+      const newRoom = new HotelRoom({
+        _id: generateId("room"),
+        ...room,
+      });
+      return await newRoom.save();
+    } catch (error) {
+      console.error("Error creating hotel room:", error);
+      throw error;
+    }
   }
 
-  async updateHotelRoom(id: string, room: Partial<InsertHotelRoom>): Promise<HotelRoom | undefined> {
-    const [updated] = await db.update(hotelRooms).set(room).where(eq(hotelRooms.id, id)).returning();
-    return updated || undefined;
+  async updateHotelRoom(id: string, room: Partial<InsertHotelRoom>): Promise<any | undefined> {
+    try {
+      return await HotelRoom.findByIdAndUpdate(id, room, { new: true });
+    } catch (error) {
+      console.error("Error updating hotel room:", error);
+      return undefined;
+    }
   }
 
   async deleteHotelRoom(id: string): Promise<void> {
-    await db.delete(hotelRooms).where(eq(hotelRooms.id, id));
-  }
-
-  async getHotelBookings(hotelId: string): Promise<HotelBooking[]> {
-    return db.select().from(hotelBookings).where(eq(hotelBookings.hotelId, hotelId)).orderBy(desc(hotelBookings.createdAt));
-  }
-
-  async getUserHotelBookings(userId: string): Promise<(HotelBooking & { hotelName?: string; roomName?: string })[]> {
-    const result = await db
-      .select({
-        booking: hotelBookings,
-        hotelName: hotels.name,
-        roomName: hotelRooms.name,
-      })
-      .from(hotelBookings)
-      .leftJoin(hotels, eq(hotelBookings.hotelId, hotels.id))
-      .leftJoin(hotelRooms, eq(hotelBookings.roomId, hotelRooms.id))
-      .where(eq(hotelBookings.userId, userId))
-      .orderBy(desc(hotelBookings.createdAt));
-
-    return result.map(r => ({
-      ...r.booking,
-      hotelName: r.hotelName || undefined,
-      roomName: r.roomName || undefined,
-    }));
-  }
-
-  async getHotelBooking(id: string): Promise<HotelBooking | undefined> {
-    const [booking] = await db.select().from(hotelBookings).where(eq(hotelBookings.id, id));
-    return booking || undefined;
-  }
-
-  async createHotelBooking(booking: InsertHotelBooking): Promise<HotelBooking> {
-    const [created] = await db.insert(hotelBookings).values(booking).returning();
-    if (created.roomId) {
-      const room = await this.getHotelRoom(created.roomId);
-      if (room && room.availableRooms !== null && room.availableRooms > 0) {
-        await db.update(hotelRooms)
-          .set({ availableRooms: room.availableRooms - 1 })
-          .where(eq(hotelRooms.id, created.roomId));
-      }
+    try {
+      await HotelRoom.findByIdAndDelete(id);
+    } catch (error) {
+      console.error("Error deleting hotel room:", error);
+      throw error;
     }
-    return created;
   }
 
-  async updateHotelBookingStatus(id: string, status: string): Promise<HotelBooking | undefined> {
-    const [updated] = await db.update(hotelBookings).set({ status }).where(eq(hotelBookings.id, id)).returning();
-    if (updated && status === "cancelled" && updated.roomId) {
-      const room = await this.getHotelRoom(updated.roomId);
-      if (room) {
-        await db.update(hotelRooms)
-          .set({ availableRooms: (room.availableRooms || 0) + 1 })
-          .where(eq(hotelRooms.id, updated.roomId));
-      }
+  async getHotelBookings(hotelId: string): Promise<any[]> {
+    try {
+      return await HotelBooking.find({ hotelId }).sort({ createdAt: -1 });
+    } catch (error) {
+      console.error("Error fetching hotel bookings:", error);
+      return [];
     }
-    return updated || undefined;
   }
 
-  async getAllHotelBookings(): Promise<(HotelBooking & { hotelName?: string; roomName?: string; guestUsername?: string })[]> {
-    const result = await db
-      .select({
-        booking: hotelBookings,
-        hotelName: hotels.name,
-        roomName: hotelRooms.name,
-        guestUsername: users.username,
-      })
-      .from(hotelBookings)
-      .leftJoin(hotels, eq(hotelBookings.hotelId, hotels.id))
-      .leftJoin(hotelRooms, eq(hotelBookings.roomId, hotelRooms.id))
-      .leftJoin(users, eq(hotelBookings.userId, users.id))
-      .orderBy(desc(hotelBookings.createdAt));
+  async getUserHotelBookings(userId: string): Promise<(any & { hotelName?: string; roomName?: string })[]> {
+    try {
+      const bookings = await HotelBooking.find({ userId })
+        .populate("hotelId")
+        .populate("roomId")
+        .sort({ createdAt: -1 });
 
-    return result.map(r => ({
-      ...r.booking,
-      hotelName: r.hotelName || undefined,
-      roomName: r.roomName || undefined,
-      guestUsername: r.guestUsername || undefined,
-    }));
+      return bookings.map((booking) => ({
+        ...booking.toObject(),
+        hotelName: (booking.hotelId as any)?.name || undefined,
+        roomName: (booking.roomId as any)?.roomType || undefined,
+      }));
+    } catch (error) {
+      console.error("Error fetching user hotel bookings:", error);
+      return [];
+    }
+  }
+
+  async getHotelBooking(id: string): Promise<any | undefined> {
+    try {
+      return await HotelBooking.findById(id);
+    } catch (error) {
+      console.error("Error fetching hotel booking:", error);
+      return undefined;
+    }
+  }
+
+  async createHotelBooking(booking: InsertHotelBooking): Promise<any> {
+    try {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        try {
+          const orderNumber = this.generateOrderNumber();
+          const newBooking = new HotelBooking({
+            _id: generateId("booking"),
+            orderNumber,
+            ...booking,
+          });
+          const created = await newBooking.save();
+          return created;
+        } catch (err: any) {
+          if (err.code === 11000 && attempt < 4) continue;
+          throw err;
+        }
+      }
+    } catch (error) {
+      console.error("Error creating hotel booking:", error);
+      throw error;
+    }
+  }
+
+  async updateHotelBookingStatus(id: string, status: string): Promise<any | undefined> {
+    try {
+      return await HotelBooking.findByIdAndUpdate(id, { status }, { new: true });
+    } catch (error) {
+      console.error("Error updating hotel booking status:", error);
+      return undefined;
+    }
+  }
+
+  async getAllHotelBookings(): Promise<(any & { hotelName?: string; roomName?: string; guestUsername?: string })[]> {
+    try {
+      const bookings = await HotelBooking.find()
+        .populate("hotelId")
+        .populate("roomId")
+        .populate("userId", "username")
+        .sort({ createdAt: -1 });
+
+      return bookings.map((booking) => ({
+        ...booking.toObject(),
+        hotelName: (booking.hotelId as any)?.name || undefined,
+        roomName: (booking.roomId as any)?.roomType || undefined,
+        guestUsername: (booking.userId as any)?.username || undefined,
+      }));
+    } catch (error) {
+      console.error("Error fetching all hotel bookings:", error);
+      return [];
+    }
   }
 }
 

@@ -4,8 +4,12 @@ import { Express } from "express";
 import session from "express-session";
 import { scrypt, randomBytes, timingSafeEqual } from "crypto";
 import { promisify } from "util";
+import { z } from "zod";
 import { storage } from "./storage";
-import { User as SelectUser } from "@shared/schema";
+import { emergencyContactSchema, type EmergencyContact, User as SelectUser, User, UserRole } from "@shared/schema";
+import MongoStore from "connect-mongo";
+import mongoose from "mongoose";
+import { decryptSafetyPayload, encryptSafetyPayload } from "./services/taxi-safety-service";
 
 declare global {
   namespace Express {
@@ -14,6 +18,73 @@ declare global {
 }
 
 const scryptAsync = promisify(scrypt);
+
+function generateUserId() {
+  return `user_${Date.now().toString(36)}_${randomBytes(6).toString("hex")}`;
+}
+
+function normalizeUser<T extends Record<string, any> | null | undefined>(user: T) {
+  if (!user) {
+    return null;
+  }
+
+  const plainUser = typeof user.toObject === "function" ? user.toObject() : user;
+
+  const normalizedId = String(plainUser.id ?? plainUser._id ?? "");
+  const role = plainUser.role ?? (plainUser.isAdmin ? UserRole.ADMIN : plainUser.isVendor ? UserRole.VENDOR : UserRole.CUSTOMER);
+  const isAdmin = role === UserRole.ADMIN || Boolean(plainUser.isAdmin);
+  const isVendor = role === UserRole.VENDOR || Boolean(plainUser.isVendor);
+
+  return {
+    ...plainUser,
+    id: normalizedId,
+    _id: normalizedId,
+    role,
+    isAdmin,
+    isVendor,
+  };
+}
+
+function stripPassword<T extends Record<string, any>>(user: T) {
+  const {
+    password: _password,
+    loginPin: _loginPin,
+    emergencyContactsEncrypted: _emergencyContactsEncrypted,
+    ...userWithoutPassword
+  } = user;
+  return userWithoutPassword;
+}
+
+const emergencyContactInputSchema = emergencyContactSchema.omit({
+  createdAt: true,
+  updatedAt: true,
+}).extend({
+  id: z.string().optional(),
+  email: z.preprocess(
+    (value) => {
+      if (typeof value !== "string") {
+        return value;
+      }
+
+      const trimmedValue = value.trim();
+      return trimmedValue.length > 0 ? trimmedValue : undefined;
+    },
+    z.string().email().optional(),
+  ),
+});
+
+const emergencyContactListSchema = z.array(emergencyContactInputSchema).max(5, "You can save up to 5 emergency contacts");
+
+function readEmergencyContacts(user: { emergencyContactsEncrypted?: string | null }) {
+  return decryptSafetyPayload<EmergencyContact[]>(user.emergencyContactsEncrypted) ?? [];
+}
+
+async function saveEmergencyContacts(userId: string, contacts: EmergencyContact[]) {
+  await User.findByIdAndUpdate(userId, {
+    emergencyContactsEncrypted: encryptSafetyPayload(contacts),
+    updatedAt: new Date(),
+  });
+}
 
 export async function hashPassword(password: string) {
   const salt = randomBytes(16).toString("hex");
@@ -33,7 +104,10 @@ export function setupAuth(app: Express) {
     secret: process.env.SESSION_SECRET!,
     resave: false,
     saveUninitialized: false,
-    store: storage.sessionStore,
+    store: new MongoStore({
+      client: mongoose.connection.getClient() as any,
+      dbName: process.env.MONGO_DB_NAME || "city_serve_hub_dev",
+    }),
     cookie: {
       secure: process.env.NODE_ENV === "production",
       maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
@@ -48,7 +122,10 @@ export function setupAuth(app: Express) {
   passport.use(
     new LocalStrategy(async (username, password, done) => {
       try {
-        const user = await storage.getUserByUsername(username);
+        const user = normalizeUser(
+          (await storage.getUserByUsername(username)) ??
+          (await User.findOne({ email: username }).lean())
+        );
         if (!user || !(await comparePasswords(password, user.password))) {
           return done(null, false);
         }
@@ -59,10 +136,10 @@ export function setupAuth(app: Express) {
     }),
   );
 
-  passport.serializeUser((user, done) => done(null, user.id));
+  passport.serializeUser((user, done) => done(null, String(user.id ?? user._id)));
   passport.deserializeUser(async (id: string, done) => {
     try {
-      const user = await storage.getUser(id);
+      const user = normalizeUser(await storage.getUser(id));
       done(null, user || null);
     } catch (err) {
       done(err);
@@ -90,18 +167,35 @@ export function setupAuth(app: Express) {
         return res.status(400).json({ message: "Username already exists" });
       }
 
-      const user = await storage.createUser({
+      const [existingEmail, existingPhone] = await Promise.all([
+        User.findOne({ email }).lean(),
+        storage.getUserByPhone(phone),
+      ]);
+
+      if (existingEmail) {
+        return res.status(400).json({ message: "Email already exists" });
+      }
+
+      if (existingPhone) {
+        return res.status(400).json({ message: "Phone number already exists" });
+      }
+
+      const user = normalizeUser(await storage.createUser({
+        _id: generateUserId(),
         username,
         password: await hashPassword(password),
         name,
         email,
         phone,
-      });
+        role: UserRole.CUSTOMER,
+        walletBalance: 0,
+        isActive: true,
+        isVerified: false,
+      }));
 
       req.login(user, (err) => {
         if (err) return next(err);
-        const { password: _, ...userWithoutPassword } = user;
-        res.status(201).json(userWithoutPassword);
+        res.status(201).json(stripPassword(user));
       });
     } catch (err) {
       console.error("Registration error:", err);
@@ -123,8 +217,7 @@ export function setupAuth(app: Express) {
           console.error("Session error:", loginErr);
           return res.status(500).json({ message: "Login failed. Please try again." });
         }
-        const { password: _, ...userWithoutPassword } = user;
-        res.status(200).json(userWithoutPassword);
+        res.status(200).json(stripPassword(user));
       });
     })(req, res, next);
   });
@@ -170,19 +263,30 @@ export function setupAuth(app: Express) {
         return res.status(400).json({ message: "Phone number already registered. Please login instead." });
       }
 
+      const phoneEmail = `${phone}@phone.citybell.local`;
+      const existingEmail = await User.findOne({ email: phoneEmail }).lean();
+      if (existingEmail) {
+        return res.status(400).json({ message: "Phone number already registered. Please login instead." });
+      }
+
       const hashedPin = await hashPassword(pin);
-      const user = await storage.createUser({
+      const user = normalizeUser(await storage.createUser({
+        _id: generateUserId(),
         username: phone,
         password: hashedPin,
         name,
+        email: phoneEmail,
         phone,
-      });
+        role: UserRole.CUSTOMER,
+        walletBalance: 0,
+        isActive: true,
+        isVerified: false,
+      }));
       await storage.updateUserLoginPin(user.id, hashedPin);
 
       req.login(user, (err) => {
         if (err) return next(err);
-        const { password: _, ...userWithoutPassword } = user;
-        res.status(201).json(userWithoutPassword);
+        res.status(201).json(stripPassword(user));
       });
     } catch (err) {
       console.error("Phone registration error:", err);
@@ -201,7 +305,7 @@ export function setupAuth(app: Express) {
         return res.status(400).json({ message: "Please enter your PIN" });
       }
 
-      const user = await storage.getUserByPhone(phone);
+      const user = normalizeUser(await storage.getUserByPhone(phone));
       if (!user) {
         return res.status(401).json({ message: "No account found with this phone number" });
       }
@@ -217,8 +321,7 @@ export function setupAuth(app: Express) {
 
       req.login(user, (err) => {
         if (err) return next(err);
-        const { password: _, ...userWithoutPassword } = user;
-        res.status(200).json(userWithoutPassword);
+        res.status(200).json(stripPassword(user));
       });
     } catch (err) {
       console.error("Phone login error:", err);
@@ -240,7 +343,7 @@ export function setupAuth(app: Express) {
         return res.status(400).json({ message: "PIN must contain only digits" });
       }
 
-      const user = await storage.getUserByPhone(phone);
+      const user = normalizeUser(await storage.getUserByPhone(phone));
       if (!user) {
         return res.status(404).json({ message: "No account found with this phone number" });
       }
@@ -254,8 +357,7 @@ export function setupAuth(app: Express) {
 
       req.login(user, (err) => {
         if (err) return next(err);
-        const { password: _, ...userWithoutPassword } = user;
-        res.status(200).json(userWithoutPassword);
+        res.status(200).json(stripPassword(user));
       });
     } catch (err) {
       console.error("Set PIN error:", err);
@@ -274,8 +376,7 @@ export function setupAuth(app: Express) {
     if (!req.isAuthenticated()) {
       return res.sendStatus(401);
     }
-    const { password: _, ...userWithoutPassword } = req.user!;
-    res.json(userWithoutPassword);
+    res.json(stripPassword(normalizeUser(req.user!)!));
   });
 
   app.patch("/api/user/profile", async (req, res) => {
@@ -288,8 +389,7 @@ export function setupAuth(app: Express) {
       if (!updatedUser) {
         return res.status(404).json({ message: "User not found" });
       }
-      const { password: _, ...userWithoutPassword } = updatedUser;
-      res.json(userWithoutPassword);
+      res.json(stripPassword(normalizeUser(updatedUser)!));
     } catch (error) {
       res.status(500).json({ message: "Failed to update profile" });
     }
@@ -315,6 +415,136 @@ export function setupAuth(app: Express) {
     } catch (error) {
       res.status(500).json({ message: "Failed to change password" });
     }
+  });
+
+  app.get("/api/user/emergency-contacts", async (req, res) => {
+    if (!req.isAuthenticated()) {
+      return res.status(401).json({ message: "Please login to continue" });
+    }
+
+    const user = await User.findById(req.user!.id).lean();
+    if (!user) {
+      return res.status(404).json({ message: "User not found" });
+    }
+
+    res.json(readEmergencyContacts(user));
+  });
+
+  app.put("/api/user/emergency-contacts", async (req, res) => {
+    if (!req.isAuthenticated()) {
+      return res.status(401).json({ message: "Please login to continue" });
+    }
+
+    const parsed = emergencyContactListSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ message: parsed.error.errors[0]?.message || "Invalid emergency contacts" });
+    }
+
+    const timestamp = new Date();
+    const contacts = parsed.data.map((contact, index) => ({
+      id: contact.id ?? `ec_${timestamp.getTime().toString(36)}_${index}`,
+      name: contact.name,
+      phone: contact.phone,
+      email: contact.email,
+      relationship: contact.relationship,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    } satisfies EmergencyContact));
+
+    await saveEmergencyContacts(req.user!.id, contacts);
+    res.json(contacts);
+  });
+
+  app.post("/api/user/emergency-contacts", async (req, res) => {
+    if (!req.isAuthenticated()) {
+      return res.status(401).json({ message: "Please login to continue" });
+    }
+
+    const parsed = emergencyContactInputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ message: parsed.error.errors[0]?.message || "Invalid emergency contact" });
+    }
+
+    const user = await User.findById(req.user!.id).lean();
+    if (!user) {
+      return res.status(404).json({ message: "User not found" });
+    }
+
+    const existingContacts = readEmergencyContacts(user);
+    if (existingContacts.length >= 5) {
+      return res.status(400).json({ message: "You can save up to 5 emergency contacts" });
+    }
+
+    const now = new Date();
+    const nextContact = {
+      id: parsed.data.id ?? `ec_${now.getTime().toString(36)}`,
+      name: parsed.data.name,
+      phone: parsed.data.phone,
+      email: parsed.data.email,
+      relationship: parsed.data.relationship,
+      createdAt: now,
+      updatedAt: now,
+    } satisfies EmergencyContact;
+
+    const contacts = [...existingContacts, nextContact];
+    await saveEmergencyContacts(req.user!.id, contacts);
+    res.status(201).json(nextContact);
+  });
+
+  app.patch("/api/user/emergency-contacts/:contactId", async (req, res) => {
+    if (!req.isAuthenticated()) {
+      return res.status(401).json({ message: "Please login to continue" });
+    }
+
+    const parsed = emergencyContactInputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ message: parsed.error.errors[0]?.message || "Invalid emergency contact" });
+    }
+
+    const user = await User.findById(req.user!.id).lean();
+    if (!user) {
+      return res.status(404).json({ message: "User not found" });
+    }
+
+    const contacts = readEmergencyContacts(user);
+    const contactIndex = contacts.findIndex((contact) => contact.id === req.params.contactId);
+    if (contactIndex === -1) {
+      return res.status(404).json({ message: "Emergency contact not found" });
+    }
+
+    const existingContact = contacts[contactIndex];
+    const nextContact = {
+      ...existingContact,
+      name: parsed.data.name,
+      phone: parsed.data.phone,
+      email: parsed.data.email,
+      relationship: parsed.data.relationship,
+      updatedAt: new Date(),
+    } satisfies EmergencyContact;
+
+    contacts[contactIndex] = nextContact;
+    await saveEmergencyContacts(req.user!.id, contacts);
+    res.json(nextContact);
+  });
+
+  app.delete("/api/user/emergency-contacts/:contactId", async (req, res) => {
+    if (!req.isAuthenticated()) {
+      return res.status(401).json({ message: "Please login to continue" });
+    }
+
+    const user = await User.findById(req.user!.id).lean();
+    if (!user) {
+      return res.status(404).json({ message: "User not found" });
+    }
+
+    const contacts = readEmergencyContacts(user);
+    const nextContacts = contacts.filter((contact) => contact.id !== req.params.contactId);
+    if (nextContacts.length === contacts.length) {
+      return res.status(404).json({ message: "Emergency contact not found" });
+    }
+
+    await saveEmergencyContacts(req.user!.id, nextContacts);
+    res.status(204).send();
   });
 }
 

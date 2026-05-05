@@ -8,13 +8,15 @@ export function registerHotelRoutes(app: Express) {
 
   app.get("/api/hotels", async (req, res) => {
     try {
-      const { city, stars, minPrice, maxPrice, search } = req.query;
+      const { city, stars, minPrice, maxPrice, search, amenities, types } = req.query;
       const filters: any = {};
       if (city && typeof city === "string") filters.city = city;
       if (stars) filters.stars = parseInt(stars as string);
       if (minPrice) filters.minPrice = parseFloat(minPrice as string);
       if (maxPrice) filters.maxPrice = parseFloat(maxPrice as string);
       if (search && typeof search === "string") filters.search = search;
+      if (amenities && typeof amenities === "string") filters.amenities = amenities.split(",").map((value) => value.trim()).filter(Boolean);
+      if (types && typeof types === "string") filters.propertyTypes = types.split(",").map((value) => value.trim()).filter(Boolean);
 
       const hotelsList = await hotelStorage.getHotels(filters);
       res.json(hotelsList);
@@ -267,6 +269,7 @@ export function registerHotelRoutes(app: Express) {
     images: z.array(z.string()).optional(),
     city: z.string().min(1),
     address: z.string().optional(),
+    propertyType: z.string().optional(),
     rating: z.string().optional(),
     amenities: z.array(z.string()).optional(),
     starRating: z.number().int().min(1).max(5).optional(),

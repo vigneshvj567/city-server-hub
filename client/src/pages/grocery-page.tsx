@@ -3,10 +3,12 @@ import { useQuery } from "@tanstack/react-query";
 import { Search, ListFilter } from "lucide-react";
 import { Header } from "@/components/Header";
 import { BottomNav } from "@/components/BottomNav";
+import { ComingSoonScreen } from "@/components/ComingSoonScreen";
 import { CategoryCard } from "@/components/CategoryCard";
 import { ProductCard } from "@/components/ProductCard";
+import { ProductSearchInput } from "@/components/ProductSearchInput";
 import { BannerSlider } from "@/components/BannerSlider";
-import { Input } from "@/components/ui/input";
+import { useDeliveryLocation } from "@/hooks/use-delivery-location";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -17,32 +19,41 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Category, Product, Banner, CategoryAd } from "@shared/schema";
 
+type ProductsResponse = {
+  allowed: boolean;
+  pincode: string | null;
+  hub: { city: string; state: string } | null;
+  products: Product[];
+};
+
 export default function GroceryPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [sortBy, setSortBy] = useState("default");
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [showAllCategories, setShowAllCategories] = useState(false);
+  const { selectedLocation, isServiceable, isHydrated, openModal } = useDeliveryLocation();
 
   useEffect(() => {
-    const syncCategory = () => {
+    const syncFilters = () => {
       const params = new URLSearchParams(window.location.search);
       setSelectedCategory(params.get('category'));
+      setSearchQuery(params.get('q') ?? '');
     };
-    syncCategory();
+    syncFilters();
 
-    window.addEventListener('popstate', syncCategory);
+    window.addEventListener('popstate', syncFilters);
     const origPushState = history.pushState.bind(history);
     const origReplaceState = history.replaceState.bind(history);
     history.pushState = (...args: Parameters<typeof history.pushState>) => {
       origPushState(...args);
-      syncCategory();
+      syncFilters();
     };
     history.replaceState = (...args: Parameters<typeof history.replaceState>) => {
       origReplaceState(...args);
-      syncCategory();
+      syncFilters();
     };
     return () => {
-      window.removeEventListener('popstate', syncCategory);
+      window.removeEventListener('popstate', syncFilters);
       history.pushState = origPushState;
       history.replaceState = origReplaceState;
     };
@@ -52,9 +63,19 @@ export default function GroceryPage() {
     queryKey: ["/api/categories"],
   });
 
-  const { data: products = [], isLoading: productsLoading } = useQuery<Product[]>({
-    queryKey: ["/api/products"],
+  const { data: productsResponse, isLoading: productsLoading } = useQuery<ProductsResponse>({
+    queryKey: ["/api/products", selectedLocation?.pincode ?? "none"],
+    enabled: isHydrated,
+    queryFn: async () => {
+      const response = await fetch("/api/products", {
+        credentials: "include",
+        headers: selectedLocation?.pincode ? { "x-delivery-pincode": selectedLocation.pincode } : {},
+      });
+      return await response.json();
+    },
   });
+
+  const products = productsResponse?.products ?? [];
 
   const { data: banners = [] } = useQuery<Banner[]>({
     queryKey: ["/api/banners"],
@@ -97,11 +118,41 @@ export default function GroceryPage() {
     return result;
   }, [products, searchQuery, selectedCategory, sortBy]);
 
+  const searchPreviewProducts = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    if (!query) {
+      return [];
+    }
+
+    return products.filter((product) => (
+      product.name.toLowerCase().includes(query) ||
+      product.description?.toLowerCase().includes(query)
+    )).slice(0, 5);
+  }, [products, searchQuery]);
+
   const displayCategories = showAllCategories ? categories : categories.slice(0, 4);
+
+  if (selectedLocation && !isServiceable) {
+    return (
+      <div className="min-h-screen bg-gray-50 pb-20">
+        <ComingSoonScreen onChangeLocation={openModal} />
+        <BottomNav />
+      </div>
+    );
+  }
+
+  if (selectedLocation && productsResponse && !productsResponse.allowed) {
+    return (
+      <div className="min-h-screen bg-gray-50 pb-20">
+        <ComingSoonScreen onChangeLocation={openModal} />
+        <BottomNav />
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-gray-50 pb-20">
-      <Header />
+      <Header variant="commerce" />
       
       <main className="px-4 py-4 max-w-lg mx-auto space-y-4">
         <div className="flex items-center justify-between">
@@ -135,17 +186,16 @@ export default function GroceryPage() {
         <BannerSlider banners={banners} />
 
         <div className="flex gap-2">
-          <div className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
-            <Input
-              type="search"
-              placeholder="Search products..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-10 bg-white border-gray-200"
-              data-testid="input-search"
-            />
-          </div>
+          <ProductSearchInput
+            value={searchQuery}
+            onValueChange={setSearchQuery}
+            onSubmit={setSearchQuery}
+            placeholder="Search products..."
+            searchResults={searchPreviewProducts}
+            className="flex-1"
+            inputClassName="bg-white border-gray-200"
+            inputTestId="input-search"
+          />
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="outline" size="icon" className="bg-primary text-white hover:bg-primary/90 border-0" data-testid="button-filter">

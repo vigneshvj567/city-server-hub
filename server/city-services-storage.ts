@@ -1,182 +1,329 @@
 import {
-  cityServiceCategories,
-  cityServices,
-  cityServiceProviders,
-  cityServiceBookings,
-  users,
-  type CityServiceCategory,
+  CityServiceCategory,
+  CityService,
+  CityServiceProvider,
+  CityServiceBooking,
   type InsertCityServiceCategory,
-  type CityService,
   type InsertCityService,
-  type CityServiceProvider,
   type InsertCityServiceProvider,
-  type CityServiceBooking,
   type InsertCityServiceBooking,
+  generateId,
 } from "@shared/schema";
-import { db } from "./db";
-import { eq, and, desc, ilike, sql } from "drizzle-orm";
 
 export interface ICityServicesStorage {
-  getServiceCategories(): Promise<CityServiceCategory[]>;
-  getServiceCategory(id: string): Promise<CityServiceCategory | undefined>;
-  getAllServiceCategories(): Promise<CityServiceCategory[]>;
-  createServiceCategory(category: InsertCityServiceCategory): Promise<CityServiceCategory>;
-  updateServiceCategory(id: string, category: Partial<InsertCityServiceCategory>): Promise<CityServiceCategory | undefined>;
+  getServiceCategories(): Promise<any[]>;
+  getServiceCategory(id: string): Promise<any | undefined>;
+  getAllServiceCategories(): Promise<any[]>;
+  createServiceCategory(category: InsertCityServiceCategory): Promise<any>;
+  updateServiceCategory(id: string, category: Partial<InsertCityServiceCategory>): Promise<any | undefined>;
   deleteServiceCategory(id: string): Promise<void>;
 
-  getCityServices(filters?: { categoryId?: string; search?: string }): Promise<CityService[]>;
-  getCityService(id: string): Promise<CityService | undefined>;
-  getAllCityServices(): Promise<CityService[]>;
-  createCityService(service: InsertCityService): Promise<CityService>;
-  updateCityService(id: string, service: Partial<InsertCityService>): Promise<CityService | undefined>;
+  getCityServices(filters?: { categoryId?: string; search?: string }): Promise<any[]>;
+  getCityService(id: string): Promise<any | undefined>;
+  getAllCityServices(): Promise<any[]>;
+  createCityService(service: InsertCityService): Promise<any>;
+  updateCityService(id: string, service: Partial<InsertCityService>): Promise<any | undefined>;
   deleteCityService(id: string): Promise<void>;
 
-  getProviders(): Promise<CityServiceProvider[]>;
-  getProvider(id: string): Promise<CityServiceProvider | undefined>;
-  getProviderByUserId(userId: string): Promise<CityServiceProvider | undefined>;
-  createProvider(provider: InsertCityServiceProvider): Promise<CityServiceProvider>;
-  updateProvider(id: string, provider: Partial<InsertCityServiceProvider>): Promise<CityServiceProvider | undefined>;
+  getProviders(): Promise<any[]>;
+  getProvider(id: string): Promise<any | undefined>;
+  getProviderByUserId(userId: string): Promise<any | undefined>;
+  createProvider(provider: InsertCityServiceProvider): Promise<any>;
+  updateProvider(id: string, provider: Partial<InsertCityServiceProvider>): Promise<any | undefined>;
   deleteProvider(id: string): Promise<void>;
 
-  getBookings(userId: string): Promise<CityServiceBooking[]>;
-  getProviderBookings(providerId: string): Promise<CityServiceBooking[]>;
-  getAllBookings(): Promise<CityServiceBooking[]>;
-  getBooking(id: string): Promise<CityServiceBooking | undefined>;
-  createBooking(booking: InsertCityServiceBooking): Promise<CityServiceBooking>;
-  updateBookingStatus(id: string, status: string): Promise<CityServiceBooking | undefined>;
-  rateBooking(id: string, rating: number): Promise<CityServiceBooking | undefined>;
-  assignProvider(bookingId: string, providerId: string): Promise<CityServiceBooking | undefined>;
+  getBookings(userId: string): Promise<any[]>;
+  getProviderBookings(providerId: string): Promise<any[]>;
+  getAllBookings(): Promise<any[]>;
+  getBooking(id: string): Promise<any | undefined>;
+  createBooking(booking: InsertCityServiceBooking): Promise<any>;
+  updateBookingStatus(id: string, status: string): Promise<any | undefined>;
+  rateBooking(id: string, rating: number): Promise<any | undefined>;
+  assignProvider(bookingId: string, providerId: string): Promise<any | undefined>;
 }
 
 export class CityServicesStorage implements ICityServicesStorage {
-  async getServiceCategories(): Promise<CityServiceCategory[]> {
-    return db.select().from(cityServiceCategories);
+  private generateOrderNumber(): string {
+    const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let result = "CS";
+    for (let i = 0; i < 6; i++) {
+      result += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    return result;
   }
 
-  async getServiceCategory(id: string): Promise<CityServiceCategory | undefined> {
-    const [category] = await db.select().from(cityServiceCategories).where(eq(cityServiceCategories.id, id));
-    return category || undefined;
+  async getServiceCategories(): Promise<any[]> {
+    try {
+      return await CityServiceCategory.find();
+    } catch (error) {
+      console.error("Error fetching service categories:", error);
+      return [];
+    }
   }
 
-  async getAllServiceCategories(): Promise<CityServiceCategory[]> {
-    return db.select().from(cityServiceCategories);
+  async getServiceCategory(id: string): Promise<any | undefined> {
+    try {
+      return await CityServiceCategory.findById(id);
+    } catch (error) {
+      console.error("Error fetching service category:", error);
+      return undefined;
+    }
   }
 
-  async createServiceCategory(category: InsertCityServiceCategory): Promise<CityServiceCategory> {
-    const [created] = await db.insert(cityServiceCategories).values(category).returning();
-    return created;
+  async getAllServiceCategories(): Promise<any[]> {
+    try {
+      return await CityServiceCategory.find();
+    } catch (error) {
+      console.error("Error fetching all service categories:", error);
+      return [];
+    }
   }
 
-  async updateServiceCategory(id: string, category: Partial<InsertCityServiceCategory>): Promise<CityServiceCategory | undefined> {
-    const [updated] = await db.update(cityServiceCategories).set(category).where(eq(cityServiceCategories.id, id)).returning();
-    return updated || undefined;
+  async createServiceCategory(category: InsertCityServiceCategory): Promise<any> {
+    try {
+      const newCategory = new CityServiceCategory({
+        _id: generateId("category"),
+        ...category,
+      });
+      return await newCategory.save();
+    } catch (error) {
+      console.error("Error creating service category:", error);
+      throw error;
+    }
+  }
+
+  async updateServiceCategory(id: string, category: Partial<InsertCityServiceCategory>): Promise<any | undefined> {
+    try {
+      return await CityServiceCategory.findByIdAndUpdate(id, category, { new: true });
+    } catch (error) {
+      console.error("Error updating service category:", error);
+      return undefined;
+    }
   }
 
   async deleteServiceCategory(id: string): Promise<void> {
-    await db.delete(cityServices).where(eq(cityServices.categoryId, id));
-    await db.delete(cityServiceCategories).where(eq(cityServiceCategories.id, id));
-  }
-
-  async getCityServices(filters?: { categoryId?: string; search?: string }): Promise<CityService[]> {
-    const conditions = [eq(cityServices.isActive, true)];
-
-    if (filters?.categoryId) {
-      conditions.push(eq(cityServices.categoryId, filters.categoryId));
+    try {
+      await CityService.deleteMany({ categoryId: id });
+      await CityServiceCategory.findByIdAndDelete(id);
+    } catch (error) {
+      console.error("Error deleting service category:", error);
+      throw error;
     }
+  }
 
-    if (filters?.search) {
-      conditions.push(ilike(cityServices.name, `%${filters.search}%`));
+  async getCityServices(filters?: { categoryId?: string; search?: string }): Promise<any[]> {
+    try {
+      const query: any = { isActive: true };
+
+      if (filters?.categoryId) {
+        query.categoryId = filters.categoryId;
+      }
+
+      if (filters?.search) {
+        query.name = { $regex: filters.search, $options: "i" };
+      }
+
+      return await CityService.find(query);
+    } catch (error) {
+      console.error("Error fetching city services:", error);
+      return [];
     }
-
-    return db.select().from(cityServices).where(and(...conditions));
   }
 
-  async getCityService(id: string): Promise<CityService | undefined> {
-    const [service] = await db.select().from(cityServices).where(eq(cityServices.id, id));
-    return service || undefined;
+  async getCityService(id: string): Promise<any | undefined> {
+    try {
+      return await CityService.findById(id);
+    } catch (error) {
+      console.error("Error fetching city service:", error);
+      return undefined;
+    }
   }
 
-  async getAllCityServices(): Promise<CityService[]> {
-    return db.select().from(cityServices);
+  async getAllCityServices(): Promise<any[]> {
+    try {
+      return await CityService.find();
+    } catch (error) {
+      console.error("Error fetching all city services:", error);
+      return [];
+    }
   }
 
-  async createCityService(service: InsertCityService): Promise<CityService> {
-    const [created] = await db.insert(cityServices).values(service).returning();
-    return created;
+  async createCityService(service: InsertCityService): Promise<any> {
+    try {
+      const newService = new CityService({
+        _id: generateId("service"),
+        ...service,
+      });
+      return await newService.save();
+    } catch (error) {
+      console.error("Error creating city service:", error);
+      throw error;
+    }
   }
 
-  async updateCityService(id: string, service: Partial<InsertCityService>): Promise<CityService | undefined> {
-    const [updated] = await db.update(cityServices).set(service).where(eq(cityServices.id, id)).returning();
-    return updated || undefined;
+  async updateCityService(id: string, service: Partial<InsertCityService>): Promise<any | undefined> {
+    try {
+      return await CityService.findByIdAndUpdate(id, service, { new: true });
+    } catch (error) {
+      console.error("Error updating city service:", error);
+      return undefined;
+    }
   }
 
   async deleteCityService(id: string): Promise<void> {
-    await db.delete(cityServices).where(eq(cityServices.id, id));
+    try {
+      await CityService.findByIdAndDelete(id);
+    } catch (error) {
+      console.error("Error deleting city service:", error);
+      throw error;
+    }
   }
 
-  async getProviders(): Promise<CityServiceProvider[]> {
-    return db.select().from(cityServiceProviders);
+  async getProviders(): Promise<any[]> {
+    try {
+      return await CityServiceProvider.find({ isAvailable: true });
+    } catch (error) {
+      console.error("Error fetching service providers:", error);
+      return [];
+    }
   }
 
-  async getProvider(id: string): Promise<CityServiceProvider | undefined> {
-    const [provider] = await db.select().from(cityServiceProviders).where(eq(cityServiceProviders.id, id));
-    return provider || undefined;
+  async getProvider(id: string): Promise<any | undefined> {
+    try {
+      return await CityServiceProvider.findById(id);
+    } catch (error) {
+      console.error("Error fetching service provider:", error);
+      return undefined;
+    }
   }
 
-  async getProviderByUserId(userId: string): Promise<CityServiceProvider | undefined> {
-    const [provider] = await db.select().from(cityServiceProviders).where(eq(cityServiceProviders.userId, userId));
-    return provider || undefined;
+  async getProviderByUserId(userId: string): Promise<any | undefined> {
+    try {
+      return await CityServiceProvider.findOne({ userId });
+    } catch (error) {
+      console.error("Error fetching service provider by user:", error);
+      return undefined;
+    }
   }
 
-  async createProvider(provider: InsertCityServiceProvider): Promise<CityServiceProvider> {
-    const [created] = await db.insert(cityServiceProviders).values(provider).returning();
-    return created;
+  async createProvider(provider: InsertCityServiceProvider): Promise<any> {
+    try {
+      const newProvider = new CityServiceProvider({
+        _id: generateId("provider"),
+        ...provider,
+      });
+      return await newProvider.save();
+    } catch (error) {
+      console.error("Error creating service provider:", error);
+      throw error;
+    }
   }
 
-  async updateProvider(id: string, provider: Partial<InsertCityServiceProvider>): Promise<CityServiceProvider | undefined> {
-    const [updated] = await db.update(cityServiceProviders).set(provider).where(eq(cityServiceProviders.id, id)).returning();
-    return updated || undefined;
+  async updateProvider(id: string, provider: Partial<InsertCityServiceProvider>): Promise<any | undefined> {
+    try {
+      return await CityServiceProvider.findByIdAndUpdate(id, provider, { new: true });
+    } catch (error) {
+      console.error("Error updating service provider:", error);
+      return undefined;
+    }
   }
 
   async deleteProvider(id: string): Promise<void> {
-    await db.delete(cityServiceProviders).where(eq(cityServiceProviders.id, id));
+    try {
+      await CityServiceProvider.findByIdAndDelete(id);
+    } catch (error) {
+      console.error("Error deleting service provider:", error);
+      throw error;
+    }
   }
 
-  async getBookings(userId: string): Promise<CityServiceBooking[]> {
-    return db.select().from(cityServiceBookings).where(eq(cityServiceBookings.userId, userId)).orderBy(desc(cityServiceBookings.createdAt));
+  async getBookings(userId: string): Promise<any[]> {
+    try {
+      return await CityServiceBooking.find({ userId }).sort({ createdAt: -1 });
+    } catch (error) {
+      console.error("Error fetching user bookings:", error);
+      return [];
+    }
   }
 
-  async getProviderBookings(providerId: string): Promise<CityServiceBooking[]> {
-    return db.select().from(cityServiceBookings).where(eq(cityServiceBookings.providerId, providerId)).orderBy(desc(cityServiceBookings.createdAt));
+  async getProviderBookings(providerId: string): Promise<any[]> {
+    try {
+      return await CityServiceBooking.find({ providerId }).sort({ createdAt: -1 });
+    } catch (error) {
+      console.error("Error fetching provider bookings:", error);
+      return [];
+    }
   }
 
-  async getAllBookings(): Promise<CityServiceBooking[]> {
-    return db.select().from(cityServiceBookings).orderBy(desc(cityServiceBookings.createdAt));
+  async getAllBookings(): Promise<any[]> {
+    try {
+      return await CityServiceBooking.find().sort({ createdAt: -1 });
+    } catch (error) {
+      console.error("Error fetching all bookings:", error);
+      return [];
+    }
   }
 
-  async getBooking(id: string): Promise<CityServiceBooking | undefined> {
-    const [booking] = await db.select().from(cityServiceBookings).where(eq(cityServiceBookings.id, id));
-    return booking || undefined;
+  async getBooking(id: string): Promise<any | undefined> {
+    try {
+      return await CityServiceBooking.findById(id);
+    } catch (error) {
+      console.error("Error fetching booking:", error);
+      return undefined;
+    }
   }
 
-  async createBooking(booking: InsertCityServiceBooking): Promise<CityServiceBooking> {
-    const [created] = await db.insert(cityServiceBookings).values(booking).returning();
-    return created;
+  async createBooking(booking: InsertCityServiceBooking): Promise<any> {
+    try {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        try {
+          const orderNumber = this.generateOrderNumber();
+          const newBooking = new CityServiceBooking({
+            _id: generateId("booking"),
+            orderNumber,
+            ...booking,
+          });
+          return await newBooking.save();
+        } catch (err: any) {
+          if (err.code === 11000 && attempt < 4) continue;
+          throw err;
+        }
+      }
+    } catch (error) {
+      console.error("Error creating booking:", error);
+      throw error;
+    }
   }
 
-  async updateBookingStatus(id: string, status: string): Promise<CityServiceBooking | undefined> {
-    const [updated] = await db.update(cityServiceBookings).set({ status }).where(eq(cityServiceBookings.id, id)).returning();
-    return updated || undefined;
+  async updateBookingStatus(id: string, status: string): Promise<any | undefined> {
+    try {
+      return await CityServiceBooking.findByIdAndUpdate(id, { status }, { new: true });
+    } catch (error) {
+      console.error("Error updating booking status:", error);
+      return undefined;
+    }
   }
 
-  async rateBooking(id: string, rating: number): Promise<CityServiceBooking | undefined> {
-    const [updated] = await db.update(cityServiceBookings).set({ rating }).where(eq(cityServiceBookings.id, id)).returning();
-    return updated || undefined;
+  async rateBooking(id: string, rating: number): Promise<any | undefined> {
+    try {
+      return await CityServiceBooking.findByIdAndUpdate(id, { rating }, { new: true });
+    } catch (error) {
+      console.error("Error rating booking:", error);
+      return undefined;
+    }
   }
 
-  async assignProvider(bookingId: string, providerId: string): Promise<CityServiceBooking | undefined> {
-    const [updated] = await db.update(cityServiceBookings).set({ providerId, status: "provider_assigned" }).where(eq(cityServiceBookings.id, bookingId)).returning();
-    return updated || undefined;
+  async assignProvider(bookingId: string, providerId: string): Promise<any | undefined> {
+    try {
+      return await CityServiceBooking.findByIdAndUpdate(
+        bookingId,
+        { providerId, status: "provider_assigned" },
+        { new: true }
+      );
+    } catch (error) {
+      console.error("Error assigning provider:", error);
+      return undefined;
+    }
   }
 }
 

@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import { cn } from "@/lib/utils";
 import type { Address } from "@shared/schema";
 
 const addressLabels = [
@@ -37,7 +38,11 @@ const emptyForm: AddressFormData = {
   pincode: "",
 };
 
-export function AddressPicker() {
+interface AddressPickerProps {
+  compact?: boolean;
+}
+
+export function AddressPicker({ compact = false }: AddressPickerProps) {
   const { user } = useAuth();
   const { address, area, city, isLoading: isDetecting, detectLocation, setManualAddress } = useLocation();
   const { toast } = useToast();
@@ -135,16 +140,27 @@ export function AddressPicker() {
     <Dialog open={isOpen} onOpenChange={setIsOpen}>
       <DialogTrigger asChild>
         <button 
-          className="flex flex-col items-center flex-1 mx-2 cursor-pointer hover:opacity-80 transition-opacity"
+          className={cn(
+            "cursor-pointer transition-opacity hover:opacity-80",
+            compact
+              ? "min-w-0 rounded-2xl bg-gray-50 px-3 py-2 text-left hover:bg-gray-100"
+              : "mx-2 flex flex-1 flex-col items-center",
+          )}
           data-testid="button-location-picker"
         >
-          <span className="text-xs text-gray-500">Deliver to</span>
-          <div className="flex items-center gap-1">
-            <MapPin className="h-3 w-3 text-primary" />
-            <span className="text-sm font-medium text-foreground max-w-[150px] truncate" data-testid="text-location">
+          <span className={cn("text-gray-500", compact ? "text-[11px] font-medium uppercase tracking-[0.12em]" : "text-xs")}>Deliver to</span>
+          <div className={cn("flex items-center gap-1", compact ? "mt-1" : "") }>
+            <MapPin className={cn("text-primary", compact ? "h-3.5 w-3.5" : "h-3 w-3")} />
+            <span
+              className={cn(
+                "truncate font-medium text-foreground",
+                compact ? "max-w-[180px] text-sm" : "max-w-[150px] text-sm",
+              )}
+              data-testid="text-location"
+            >
               {isDetecting ? "Detecting..." : shortAddress}
             </span>
-            <ChevronDown className="h-3 w-3 text-gray-400" />
+            <ChevronDown className={cn("text-gray-400", compact ? "h-3.5 w-3.5" : "h-3 w-3")} />
           </div>
         </button>
       </DialogTrigger>

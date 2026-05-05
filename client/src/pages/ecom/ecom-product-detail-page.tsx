@@ -20,14 +20,18 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Separator } from "@/components/ui/separator";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
 import { useToast } from "@/hooks/use-toast";
-import type { EcomProduct, EcomReviewWithUser, SellerProfile } from "@shared/schema";
+import type { EcomProduct, SellerProfile } from "@shared/schema";
+import { OutOfStockSuggestions } from "@/components/OutOfStockSuggestions";
+import { ReviewForm } from "@/components/ecom/ReviewForm";
+import { ReviewList } from "@/components/ecom/ReviewList";
+
+function toNumber(value: unknown, fallback = 0) {
+  const numericValue = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(numericValue) ? numericValue : fallback;
+}
 
 export default function EcomProductDetailPage() {
   const [, params] = useRoute("/ecommerce/product/:id");
@@ -39,17 +43,9 @@ export default function EcomProductDetailPage() {
   const [selectedImage, setSelectedImage] = useState(0);
   const [selectedVariant, setSelectedVariant] = useState<string | null>(null);
   const [quantity, setQuantity] = useState(1);
-  const [reviewRating, setReviewRating] = useState(5);
-  const [reviewTitle, setReviewTitle] = useState("");
-  const [reviewComment, setReviewComment] = useState("");
 
   const { data: product, isLoading } = useQuery<EcomProduct>({
     queryKey: ["/api/ecom/products", productId],
-    enabled: !!productId,
-  });
-
-  const { data: reviews = [] } = useQuery<EcomReviewWithUser[]>({
-    queryKey: ["/api/ecom/products", productId, "reviews"],
     enabled: !!productId,
   });
 
@@ -58,8 +54,16 @@ export default function EcomProductDetailPage() {
     enabled: !!product?.vendorId,
   });
 
-  const { data: allProducts = [] } = useQuery<EcomProduct[]>({
-    queryKey: ["/api/ecom/products"],
+  const { data: categoryProducts = [] } = useQuery<EcomProduct[]>({
+    queryKey: [product?.categoryId ? `/api/ecom/products?category=${product.categoryId}` : "/api/ecom/products"],
+    enabled: !!product?.categoryId,
+  });
+
+  const isOutOfStock = (product?.stock ?? 0) <= 0;
+
+  const { data: suggestions = [], isLoading: isSuggestionsLoading } = useQuery<EcomProduct[]>({
+    queryKey: ["/api/ecom/products", productId, "suggestions"],
+    enabled: !!productId && isOutOfStock,
   });
 
   const { data: wishlistItems = [] } = useQuery<{ productId: string }[]>({
@@ -69,22 +73,27 @@ export default function EcomProductDetailPage() {
 
   const isInWishlist = wishlistItems.some((w) => w.productId === productId);
 
-  const relatedProducts = allProducts
-    .filter((p) => p.id !== productId && p.categoryId === product?.categoryId && p.isActive && p.isApproved)
-    .slice(0, 6);
-
   const addToCart = useMutation({
-    mutationFn: async () => {
+    mutationFn: async ({
+      productId: targetProductId,
+      quantity: targetQuantity,
+      variant,
+    }: {
+      productId: string;
+      quantity: number;
+      variant?: string | null;
+    }) => {
       const res = await apiRequest("POST", "/api/ecom/cart", {
-        productId,
-        quantity,
-        variant: selectedVariant,
+        productId: targetProductId,
+        quantity: targetQuantity,
+        variant: variant ?? null,
       });
       return res.json();
     },
-    onSuccess: () => {
+    onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ["/api/ecom/cart"] });
-      toast({ title: "Added to cart", description: `${product?.name} added to your cart.` });
+      const addedProductName = variables.productId === productId ? product?.name : "Suggested item";
+      toast({ title: "Added to cart", description: `${addedProductName} added to your cart.` });
     },
     onError: () => {
       if (!user) {
@@ -114,29 +123,6 @@ export default function EcomProductDetailPage() {
         setLocation("/auth");
         toast({ title: "Please login", description: "Login to manage wishlist.", variant: "destructive" });
       }
-    },
-  });
-
-  const submitReview = useMutation({
-    mutationFn: async () => {
-      const res = await apiRequest("POST", "/api/ecom/reviews", {
-        productId,
-        rating: reviewRating,
-        title: reviewTitle,
-        comment: reviewComment,
-      });
-      return res.json();
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/ecom/products", productId, "reviews"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/ecom/products", productId] });
-      setReviewTitle("");
-      setReviewComment("");
-      setReviewRating(5);
-      toast({ title: "Review submitted", description: "Thank you for your review!" });
-    },
-    onError: (err: Error) => {
-      toast({ title: "Error", description: err.message, variant: "destructive" });
     },
   });
 
@@ -170,12 +156,22 @@ export default function EcomProductDetailPage() {
     );
   }
 
-  const images = (product.images as string[]) || [];
-  const price = parseFloat(product.price);
-  const origPrice = parseFloat(product.originalPrice);
-  const rating = parseFloat(product.rating || "0");
+  const productRecord = product as EcomProduct & {
+    image?: string;
+    originalPrice?: number | string;
+    discountPercent?: number;
+  };
+  const images = ((product.images as string[]) || []).filter(Boolean);
+  const galleryImages = images.length > 0 ? images : productRecord.image ? [productRecord.image] : [];
+  const price = toNumber(product.price);
+  const origPrice = toNumber(productRecord.originalPrice, price);
+  const rating = toNumber(product.rating);
+  const discountPercent = toNumber(productRecord.discountPercent);
   const variants = (product.variants as Array<{ type: string; options: string[] }>) || [];
   const specs = (product.specifications as Record<string, string>) || {};
+  const relatedProducts = categoryProducts
+    .filter((candidate) => candidate.id !== product.id && candidate.isActive && candidate.isApproved)
+    .slice(0, 8);
 
   return (
     <div className="min-h-screen bg-gray-50 pb-20">
@@ -184,9 +180,9 @@ export default function EcomProductDetailPage() {
       <main className="px-4 py-4 max-w-lg mx-auto space-y-4">
         <div className="relative rounded-xl overflow-hidden bg-white" data-testid="product-image-gallery">
           <div className="aspect-square bg-white p-4">
-            {images.length > 0 ? (
+            {galleryImages.length > 0 ? (
               <img
-                src={images[selectedImage]}
+                src={galleryImages[selectedImage]}
                 alt={product.name}
                 className="w-full h-full object-contain"
                 data-testid="img-product-main"
@@ -196,17 +192,17 @@ export default function EcomProductDetailPage() {
             )}
           </div>
 
-          {images.length > 1 && (
+          {galleryImages.length > 1 && (
             <>
               <button
-                onClick={() => setSelectedImage((p) => (p - 1 + images.length) % images.length)}
+                onClick={() => setSelectedImage((p) => (p - 1 + galleryImages.length) % galleryImages.length)}
                 className="absolute left-2 top-1/2 -translate-y-1/2 p-1.5 bg-white/80 rounded-full shadow-md"
                 data-testid="button-prev-image"
               >
                 <ChevronLeft className="h-4 w-4" />
               </button>
               <button
-                onClick={() => setSelectedImage((p) => (p + 1) % images.length)}
+                onClick={() => setSelectedImage((p) => (p + 1) % galleryImages.length)}
                 className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 bg-white/80 rounded-full shadow-md"
                 data-testid="button-next-image"
               >
@@ -215,16 +211,16 @@ export default function EcomProductDetailPage() {
             </>
           )}
 
-          {product.discountPercent && product.discountPercent > 0 && (
+          {discountPercent > 0 && (
             <Badge variant="destructive" className="absolute top-3 left-3" data-testid="badge-discount">
-              {product.discountPercent}% OFF
+              {discountPercent}% OFF
             </Badge>
           )}
         </div>
 
-        {images.length > 1 && (
+        {galleryImages.length > 1 && (
           <div className="flex gap-2 overflow-x-auto scrollbar-hide">
-            {images.map((img, i) => (
+            {galleryImages.map((img, i) => (
               <button
                 key={i}
                 onClick={() => setSelectedImage(i)}
@@ -261,7 +257,7 @@ export default function EcomProductDetailPage() {
 
           <div className="flex items-center gap-3 flex-wrap">
             <span className="text-2xl font-bold text-gray-900" data-testid="text-price">₹{price.toFixed(0)}</span>
-            {product.discountPercent && product.discountPercent > 0 && (
+            {discountPercent > 0 && origPrice > price && (
               <>
                 <span className="text-base text-gray-400 line-through">₹{origPrice.toFixed(0)}</span>
                 <span className="text-sm font-medium text-green-600" data-testid="text-savings">
@@ -345,14 +341,30 @@ export default function EcomProductDetailPage() {
           </Button>
           <Button
             className="flex-1 gap-2"
-            onClick={() => addToCart.mutate()}
-            disabled={addToCart.isPending || product.stock === 0}
+            onClick={() => addToCart.mutate({ productId: product.id, quantity, variant: selectedVariant })}
+            disabled={addToCart.isPending || isOutOfStock}
             data-testid="button-add-to-cart"
           >
             <ShoppingCart className="h-4 w-4" />
-            {addToCart.isPending ? "Adding..." : "Add to Cart"}
+            {isOutOfStock ? "Out of Stock" : addToCart.isPending ? "Adding..." : "Add to Cart"}
           </Button>
         </div>
+
+        {isOutOfStock && (
+          <OutOfStockSuggestions
+            products={suggestions.map((suggestedProduct) => ({
+              id: suggestedProduct.id,
+              name: suggestedProduct.name,
+              image: suggestedProduct.image,
+              price: suggestedProduct.price,
+              stock: suggestedProduct.stock,
+              href: `/ecommerce/product/${suggestedProduct.id}`,
+              isAdding: addToCart.isPending && addToCart.variables?.productId === suggestedProduct.id,
+              onAddToCart: () => addToCart.mutate({ productId: suggestedProduct.id, quantity: 1, variant: null }),
+            }))}
+            isLoading={isSuggestionsLoading}
+          />
+        )}
 
         <div className="bg-white rounded-xl p-4">
           <div className="grid grid-cols-3 gap-3 text-center">
@@ -411,100 +423,25 @@ export default function EcomProductDetailPage() {
           </Card>
         )}
 
-        <div className="bg-white rounded-xl p-4 space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-gray-800">Reviews ({reviews.length})</h3>
-            {rating > 0 && (
-              <div className="flex items-center gap-1">
-                <Star className="h-4 w-4 fill-yellow-400 text-yellow-400" />
-                <span className="text-sm font-medium">{rating.toFixed(1)}</span>
-              </div>
-            )}
-          </div>
+        <ReviewForm productId={product.id} />
 
-          {user && (
-            <div className="space-y-3 border-t border-gray-100 pt-3">
-              <h4 className="text-xs font-medium text-gray-600">Write a Review</h4>
-              <div className="flex gap-1">
-                {[1, 2, 3, 4, 5].map((s) => (
-                  <button
-                    key={s}
-                    onClick={() => setReviewRating(s)}
-                    data-testid={`button-review-star-${s}`}
-                  >
-                    <Star
-                      className={`h-5 w-5 ${
-                        s <= reviewRating ? "fill-yellow-400 text-yellow-400" : "text-gray-300"
-                      }`}
-                    />
-                  </button>
-                ))}
-              </div>
-              <Input
-                placeholder="Review title (optional)"
-                value={reviewTitle}
-                onChange={(e) => setReviewTitle(e.target.value)}
-                className="text-sm"
-                data-testid="input-review-title"
-              />
-              <Textarea
-                placeholder="Write your review..."
-                value={reviewComment}
-                onChange={(e) => setReviewComment(e.target.value)}
-                className="text-sm resize-none"
-                rows={3}
-                data-testid="input-review-comment"
-              />
-              <Button
-                size="sm"
-                onClick={() => submitReview.mutate()}
-                disabled={submitReview.isPending || !reviewComment.trim()}
-                data-testid="button-submit-review"
-              >
-                {submitReview.isPending ? "Submitting..." : "Submit Review"}
-              </Button>
-            </div>
-          )}
-
-          {reviews.length === 0 ? (
-            <p className="text-sm text-gray-400 text-center py-4" data-testid="text-no-reviews">No reviews yet</p>
-          ) : (
-            <div className="space-y-3">
-              {reviews.map((review) => (
-                <div key={review.id} className="border-t border-gray-100 pt-3" data-testid={`review-${review.id}`}>
-                  <div className="flex items-center gap-2 mb-1">
-                    <Avatar className="h-6 w-6">
-                      <AvatarFallback className="text-[10px]">
-                        {(review.name || review.username || "U").charAt(0).toUpperCase()}
-                      </AvatarFallback>
-                    </Avatar>
-                    <span className="text-xs font-medium text-gray-700">{review.name || review.username || "User"}</span>
-                    <div className="flex items-center gap-0.5 ml-auto">
-                      {Array.from({ length: 5 }).map((_, i) => (
-                        <Star
-                          key={i}
-                          className={`h-3 w-3 ${i < review.rating ? "fill-yellow-400 text-yellow-400" : "text-gray-200"}`}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                  {review.title && <p className="text-sm font-medium text-gray-800">{review.title}</p>}
-                  {review.comment && <p className="text-xs text-gray-600 mt-0.5">{review.comment}</p>}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+        <ReviewList productId={product.id} />
 
         {relatedProducts.length > 0 && (
           <div>
             <h3 className="text-base font-semibold text-gray-800 mb-3">Related Products</h3>
             <div className="flex gap-3 overflow-x-auto pb-2 -mx-4 px-4 scrollbar-hide">
               {relatedProducts.map((p) => {
-                const pPrice = parseFloat(p.price);
-                const pOrig = parseFloat(p.originalPrice);
-                const pRating = parseFloat(p.rating || "0");
-                const pImg = (p.images as string[])?.[0];
+                const relatedRecord = p as EcomProduct & {
+                  image?: string;
+                  originalPrice?: number | string;
+                  discountPercent?: number;
+                };
+                const pPrice = toNumber(p.price);
+                const pOrig = toNumber(relatedRecord.originalPrice, pPrice);
+                const pDiscountPercent = toNumber(relatedRecord.discountPercent);
+                const pImages = ((p.images as string[]) || []).filter(Boolean);
+                const pImg = pImages[0] ?? relatedRecord.image;
                 return (
                   <Card
                     key={p.id}
@@ -523,7 +460,7 @@ export default function EcomProductDetailPage() {
                       <p className="text-xs font-medium text-gray-800 line-clamp-2 leading-tight mb-1">{p.name}</p>
                       <div className="flex items-center gap-1 flex-wrap">
                         <span className="text-sm font-bold text-gray-900">₹{pPrice.toFixed(0)}</span>
-                        {p.discountPercent && p.discountPercent > 0 && (
+                        {pDiscountPercent > 0 && pOrig > pPrice && (
                           <span className="text-[10px] text-gray-400 line-through">₹{pOrig.toFixed(0)}</span>
                         )}
                       </div>

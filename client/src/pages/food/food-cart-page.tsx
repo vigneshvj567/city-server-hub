@@ -1,11 +1,13 @@
 import { useState, useEffect } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useLocation } from "wouter";
-import { ChevronLeft, Plus, Minus, Trash2, MapPin, ShoppingBag } from "lucide-react";
+import { ChevronLeft, Plus, Minus, MapPin, ShoppingBag } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/hooks/use-auth";
+import { useLocation as useGeoLocation } from "@/hooks/use-location";
+import { useFoodDynamicPrices } from "@/hooks/use-food-dynamic-price";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import type { FoodMenuItem, FoodRestaurant, Address } from "@shared/schema";
@@ -32,6 +34,7 @@ function saveCart(cart: CartEntry[]) {
 
 export default function FoodCartPage() {
   const [, setLocation] = useLocation();
+  const geoLocation = useGeoLocation();
   const { user } = useAuth();
   const { toast } = useToast();
   const [cart, setCart] = useState<CartEntry[]>(loadCart);
@@ -54,8 +57,39 @@ export default function FoodCartPage() {
     ? cart.filter((c) => c.item.restaurantId === restaurantId)
     : [];
 
+  const dynamicPriceMap = useFoodDynamicPrices(
+    cartItems.map((entry) => ({
+      itemId: entry.item.id,
+      fallbackBasePrice: parseFloat(String(entry.item.price)),
+    })),
+    geoLocation.latitude,
+    geoLocation.longitude,
+  );
+
+  const getCurrentPrice = (item: FoodMenuItem) => {
+    return dynamicPriceMap.get(item.id)?.dynamicPrice ?? parseFloat(String(item.price));
+  };
+
+  const changedCartItems = cartItems
+    .map((entry) => {
+      const originalPrice = parseFloat(String(entry.item.price));
+      const livePrice = getCurrentPrice(entry.item);
+      return {
+        ...entry,
+        originalPrice,
+        livePrice,
+        delta: livePrice - originalPrice,
+      };
+    })
+    .filter((entry) => Math.abs(entry.delta) >= 0.01);
+
+  const livePriceAdjustment = changedCartItems.reduce(
+    (sum, entry) => sum + entry.delta * entry.quantity,
+    0,
+  );
+
   const subtotal = cartItems.reduce(
-    (sum, c) => sum + parseFloat(c.item.price) * c.quantity,
+    (sum, c) => sum + getCurrentPrice(c.item) * c.quantity,
     0
   );
   const deliveryFee = subtotal > 0 ? 30 : 0;
@@ -87,7 +121,7 @@ export default function FoodCartPage() {
       const orderItems = cartItems.map((c) => ({
         menuItemId: c.item.id,
         name: c.item.name,
-        price: c.item.price,
+        price: getCurrentPrice(c.item).toFixed(2),
         quantity: c.quantity,
         isVeg: c.item.isVeg,
       }));
@@ -156,10 +190,26 @@ export default function FoodCartPage() {
       </header>
 
       <main className="px-4 py-4 max-w-lg mx-auto space-y-4">
+        {changedCartItems.length > 0 ? (
+          <Card className="border-orange-200 bg-orange-50">
+            <CardContent className="p-4">
+              <p className="text-xs font-semibold uppercase tracking-[0.18em] text-orange-600">Live Pricing Update</p>
+              <p className="mt-1 text-sm font-medium text-gray-800">
+                {changedCartItems.length} {changedCartItems.length === 1 ? "item has" : "items have"} a refreshed checkout price.
+              </p>
+              <p className="mt-1 text-xs text-gray-600">
+                Total adjustment: {livePriceAdjustment >= 0 ? "+" : "-"}₹{Math.abs(livePriceAdjustment).toFixed(2)} based on current demand and delivery conditions.
+              </p>
+            </CardContent>
+          </Card>
+        ) : null}
+
         <Card>
           <CardContent className="p-4 space-y-3">
             {cartItems.map((entry) => {
-              const price = parseFloat(entry.item.price);
+              const price = getCurrentPrice(entry.item);
+              const originalPrice = parseFloat(String(entry.item.price));
+              const hasChanged = Math.abs(price - originalPrice) >= 0.01;
               return (
                 <div
                   key={entry.item.id}
@@ -168,7 +218,17 @@ export default function FoodCartPage() {
                 >
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-medium text-gray-800 truncate">{entry.item.name}</p>
-                    <p className="text-sm text-gray-600">₹{price.toFixed(0)}</p>
+                    <div className="flex items-center gap-2 text-sm text-gray-600">
+                      <span>₹{price.toFixed(0)}</span>
+                      {hasChanged ? (
+                        <span className="text-xs text-gray-400 line-through">₹{originalPrice.toFixed(0)}</span>
+                      ) : null}
+                    </div>
+                    {hasChanged ? (
+                      <p className="mt-1 text-[11px] font-medium text-orange-600">
+                        Updated from ₹{originalPrice.toFixed(2)} to ₹{price.toFixed(2)} at checkout.
+                      </p>
+                    ) : null}
                   </div>
                   <div className="flex items-center gap-2">
                     <div className="flex items-center gap-1.5 border border-gray-200 rounded-md">

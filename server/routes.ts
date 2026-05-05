@@ -13,12 +13,31 @@ import { registerHotelRoutes } from "./hotel-routes";
 import { registerMovingRoutes } from "./moving-routes";
 import { registerFoodRoutes } from "./food-routes";
 import { registerCityServicesRoutes } from "./city-services-routes";
+import { registerLocationRoutes } from "./location-routes";
+import { registerPricingRoutes } from "./controllers/pricing-controller";
+import {
+  createReviewFromJson,
+  createReviewWithUploads,
+  getProductReviews,
+  getProductReviewsList,
+  reviewUploadMiddleware,
+} from "./controllers/review-controller";
+import { getDeliveryValidationFromRequest } from "./location-service";
 
-// Initialize Razorpay
-const razorpay = new Razorpay({
-  key_id: process.env.RAZORPAY_KEY_ID!,
-  key_secret: process.env.RAZORPAY_KEY_SECRET!,
-});
+function getRazorpayClient() {
+  const keyId = process.env.RAZORPAY_KEY_ID;
+  const keySecret = process.env.RAZORPAY_KEY_SECRET;
+
+  if (!keyId || !keySecret) {
+    return null;
+  }
+
+  return new Razorpay({
+    key_id: keyId,
+    key_secret: keySecret,
+  });
+}
+
 import { 
   insertProductSchema, 
   insertCategorySchema, 
@@ -28,7 +47,6 @@ import {
   insertSupportTicketSchema,
   insertCategoryAdSchema,
   insertVendorApplicationSchema,
-  users,
 } from "@shared/schema";
 
 // Validation schemas for API endpoints
@@ -87,6 +105,42 @@ const updateServiceSchema = z.object({
   sortOrder: z.number().optional(),
 });
 
+async function getRequiredDeliveryLocation(req: Request, res: Response) {
+  const validation = await getDeliveryValidationFromRequest(req);
+  if (!validation.allowed || !validation.pincode) {
+    res.status(412).json({
+      allowed: false,
+      pincode: validation.pincode,
+      hub: validation.hub,
+      message: "Select a serviceable delivery location first",
+    });
+    return null;
+  }
+
+  return validation;
+}
+
+function mapPopulatedProductRelation(item: Record<string, unknown>) {
+  const product = item.productId;
+
+  if (!product || typeof product !== "object") {
+    return item;
+  }
+
+  const productRecord = product as Record<string, unknown>;
+
+  return {
+    ...item,
+    productId:
+      typeof productRecord._id === "string"
+        ? productRecord._id
+        : typeof productRecord.id === "string"
+          ? productRecord.id
+          : item.productId,
+    product,
+  };
+}
+
 export async function registerRoutes(
   app: Express
 ): Promise<Server> {
@@ -105,6 +159,8 @@ export async function registerRoutes(
   registerCityServicesRoutes(app);
   registerHotelRoutes(app);
   registerTaxiRoutes(app);
+  registerLocationRoutes(app);
+  registerPricingRoutes(app);
 
   // ==================== PUBLIC ROUTES ====================
 
@@ -122,6 +178,17 @@ export async function registerRoutes(
   // Products
   app.get("/api/products", async (req, res) => {
     try {
+      const validation = await getDeliveryValidationFromRequest(req);
+      const hasSelectedDeliveryLocation = Boolean(req.header("x-delivery-pincode") || req.header("deliverypincode"));
+      if (hasSelectedDeliveryLocation && (!validation.allowed || !validation.pincode)) {
+        return res.json({
+          allowed: false,
+          pincode: validation.pincode,
+          hub: validation.hub,
+          products: [],
+        });
+      }
+
       const { category } = req.query;
       let products;
       if (category && typeof category === "string") {
@@ -129,7 +196,12 @@ export async function registerRoutes(
       } else {
         products = await storage.getProducts();
       }
-      res.json(products);
+      res.json({
+        allowed: true,
+        pincode: hasSelectedDeliveryLocation ? validation.pincode : null,
+        hub: hasSelectedDeliveryLocation ? validation.hub : null,
+        products,
+      });
     } catch (err) {
       console.error("Error fetching products:", err);
       res.status(500).json({ message: "Failed to fetch products" });
@@ -146,6 +218,21 @@ export async function registerRoutes(
     } catch (err) {
       console.error("Error fetching product:", err);
       res.status(500).json({ message: "Failed to fetch product" });
+    }
+  });
+
+  app.get("/api/products/:id/suggestions", async (req, res) => {
+    try {
+      const product = await storage.getProduct(req.params.id);
+      if (!product) {
+        return res.status(404).json({ message: "Product not found" });
+      }
+
+      const suggestions = await storage.getProductSuggestions(req.params.id, 5);
+      res.json(suggestions);
+    } catch (err) {
+      console.error("Error fetching product suggestions:", err);
+      res.status(500).json({ message: "Failed to fetch product suggestions" });
     }
   });
 
@@ -189,7 +276,7 @@ export async function registerRoutes(
   app.get("/api/cart", requireAuth, async (req, res) => {
     try {
       const items = await storage.getCartItems(req.user!.id);
-      res.json(items);
+      res.json(items.map((item) => mapPopulatedProductRelation(item as Record<string, unknown>)));
     } catch (err) {
       console.error("Error fetching cart:", err);
       res.status(500).json({ message: "Failed to fetch cart" });
@@ -252,7 +339,7 @@ export async function registerRoutes(
   app.get("/api/wishlist", requireAuth, async (req, res) => {
     try {
       const items = await storage.getWishlistItems(req.user!.id);
-      res.json(items);
+      res.json(items.map((item) => mapPopulatedProductRelation(item as Record<string, unknown>)));
     } catch (err) {
       console.error("Error fetching wishlist:", err);
       res.status(500).json({ message: "Failed to fetch wishlist" });
@@ -306,6 +393,16 @@ export async function registerRoutes(
 
   app.post("/api/payment/create-order", requireAuth, async (req, res) => {
     try {
+      const deliveryLocation = await getRequiredDeliveryLocation(req, res);
+      if (!deliveryLocation) {
+        return;
+      }
+
+      const razorpay = getRazorpayClient();
+      if (!razorpay) {
+        return res.status(503).json({ message: "Online payments are not configured" });
+      }
+
       const parsed = createRazorpayOrderSchema.safeParse(req.body);
       if (!parsed.success) {
         return res.status(400).json({ message: parsed.error.errors[0]?.message || "Invalid request" });
@@ -341,6 +438,11 @@ export async function registerRoutes(
 
   app.post("/api/payment/verify", requireAuth, async (req, res) => {
     try {
+      const razorpayKeySecret = process.env.RAZORPAY_KEY_SECRET;
+      if (!razorpayKeySecret) {
+        return res.status(503).json({ message: "Online payments are not configured" });
+      }
+
       const parsed = verifyPaymentSchema.safeParse(req.body);
       if (!parsed.success) {
         return res.status(400).json({ message: parsed.error.errors[0]?.message || "Invalid request" });
@@ -351,7 +453,7 @@ export async function registerRoutes(
       // Verify signature
       const body = razorpay_order_id + "|" + razorpay_payment_id;
       const expectedSignature = crypto
-        .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET!)
+        .createHmac("sha256", razorpayKeySecret)
         .update(body)
         .digest("hex");
 
@@ -372,6 +474,11 @@ export async function registerRoutes(
 
   app.post("/api/orders", requireAuth, async (req, res) => {
     try {
+      const deliveryLocation = await getRequiredDeliveryLocation(req, res);
+      if (!deliveryLocation) {
+        return;
+      }
+
       const parsed = createOrderSchema.safeParse(req.body);
       if (!parsed.success) {
         return res.status(400).json({ message: parsed.error.errors[0]?.message || "Invalid request" });
@@ -508,45 +615,34 @@ export async function registerRoutes(
   // Admin Dashboard Stats
   app.get("/api/admin/stats", requireAdmin, async (req, res) => {
     try {
-      const { db } = await import("./db");
-      const { users, products, orders, categories, supportTickets } = await import("@shared/schema");
-      const { count, sum, eq, sql, desc } = await import("drizzle-orm");
+      const { User, Product, Category, Order, SupportTicket } = await import("@shared/schema");
 
-      const [userCount] = await db.select({ count: count() }).from(users).where(eq(users.isAdmin, false));
-      const [productCount] = await db.select({ count: count() }).from(products);
-      const [categoryCount] = await db.select({ count: count() }).from(categories);
-      const [orderCount] = await db.select({ count: count() }).from(orders);
-      const [revenueResult] = await db.select({ total: sum(orders.totalAmount) }).from(orders);
-      const [openTicketCount] = await db.select({ count: count() }).from(supportTickets).where(eq(supportTickets.status, "open"));
+      const userCount = await User.countDocuments({ isAdmin: false });
+      const productCount = await Product.countDocuments();
+      const categoryCount = await Category.countDocuments();
+      const orderCount = await Order.countDocuments();
+      const openTicketCount = await SupportTicket.countDocuments({ status: "open" });
 
-      const statusBreakdown = await db
-        .select({ status: orders.status, count: count() })
-        .from(orders)
-        .groupBy(orders.status);
+      const orders = await Order.find().populate("userId", "name username");
+      const totalRevenue = orders.reduce((sum, order) => sum + (order.totalAmount || 0), 0);
 
-      const recentOrders = await db
-        .select({
-          id: orders.id,
-          orderNumber: orders.orderNumber,
-          totalAmount: orders.totalAmount,
-          status: orders.status,
-          paymentMethod: orders.paymentMethod,
-          createdAt: orders.createdAt,
-          username: users.username,
-          name: users.name,
-        })
-        .from(orders)
-        .leftJoin(users, eq(orders.userId, users.id))
-        .orderBy(desc(orders.createdAt))
-        .limit(10);
+      const statusBreakdown = await Order.aggregate([
+        { $group: { _id: "$status", count: { $sum: 1 } } },
+      ]);
+
+      const recentOrders = await Order.find()
+        .populate("userId", "name username")
+        .sort({ createdAt: -1 })
+        .limit(10)
+        .lean();
 
       res.json({
-        totalUsers: userCount.count,
-        totalProducts: productCount.count,
-        totalCategories: categoryCount.count,
-        totalOrders: orderCount.count,
-        totalRevenue: revenueResult.total || "0",
-        openTickets: openTicketCount.count,
+        totalUsers: userCount,
+        totalProducts: productCount,
+        totalCategories: categoryCount,
+        totalOrders: orderCount,
+        totalRevenue: totalRevenue.toString(),
+        openTickets: openTicketCount,
         orderStatusBreakdown: statusBreakdown,
         recentOrders,
       });
@@ -1015,7 +1111,8 @@ export async function registerRoutes(
         }
         const { hashPassword } = await import("./auth");
         const hashedPassword = await hashPassword(application.password);
-        const { db } = await import("./db");
+        const { User } = await import("@shared/schema");
+        
         const serviceTypeToPartnerType: Record<string, string> = {
           "E-commerce": "seller",
           "Food": "restaurant",
@@ -1024,7 +1121,16 @@ export async function registerRoutes(
           "City Services": "service_provider",
           "Taxi": "driver",
         };
-        await db.insert(users).values({
+        
+        // Helper to generate custom IDs
+        function generateId(prefix: string): string {
+          const timestamp = Date.now().toString(36);
+          const randomStr = Math.random().toString(36).substring(2, 9);
+          return `${prefix}_${timestamp}_${randomStr}`;
+        }
+        
+        await User.create({
+          _id: generateId("user"),
           username: application.username,
           password: hashedPassword,
           name: application.ownerName,
@@ -1128,17 +1234,19 @@ export async function registerRoutes(
   app.get("/api/ecom/products", async (req, res) => {
     try {
       const { category, search, minPrice, maxPrice, vendor, brand, featured, sort } = req.query;
-      const filters: any = {};
-      if (category) filters.categoryId = category as string;
-      if (search) filters.search = search as string;
-      if (minPrice) filters.minPrice = Number(minPrice);
-      if (maxPrice) filters.maxPrice = Number(maxPrice);
-      if (vendor) filters.vendorId = vendor as string;
-      if (brand) filters.brand = brand as string;
-      if (featured === 'true') filters.isFeatured = true;
-      if (sort) filters.sortBy = sort as string;
-      const prods = await storage.getEcomProducts(filters);
-      res.json(prods);
+      const filters: Parameters<typeof storage.getEcomProducts>[0] = {};
+
+      if (typeof category === "string" && category) filters.categoryId = category;
+      if (typeof search === "string" && search) filters.search = search;
+      if (typeof minPrice === "string" && minPrice) filters.minPrice = Number(minPrice);
+      if (typeof maxPrice === "string" && maxPrice) filters.maxPrice = Number(maxPrice);
+      if (typeof vendor === "string" && vendor) filters.vendorId = vendor;
+      if (typeof brand === "string" && brand) filters.brand = brand;
+      if (featured === "true") filters.isFeatured = true;
+      if (typeof sort === "string" && sort) filters.sortBy = sort;
+
+      const products = await storage.getEcomProducts(filters);
+      res.json(products);
     } catch (err) {
       console.error("Error fetching ecom products:", err);
       res.status(500).json({ message: "Failed to fetch products" });
@@ -1156,14 +1264,26 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/ecom/products/:id/reviews", async (req, res) => {
+  app.get("/api/ecom/products/:id/suggestions", async (req, res) => {
     try {
-      const reviews = await storage.getEcomReviews(req.params.id);
-      res.json(reviews);
+      const product = await storage.getEcomProduct(req.params.id);
+      if (!product) {
+        return res.status(404).json({ message: "Product not found" });
+      }
+
+      const suggestions = await storage.getEcomProductSuggestions(req.params.id, 5);
+      res.json(suggestions);
     } catch (err) {
-      console.error("Error fetching reviews:", err);
-      res.status(500).json({ message: "Failed to fetch reviews" });
+      console.error("Error fetching ecom product suggestions:", err);
+      res.status(500).json({ message: "Failed to fetch product suggestions" });
     }
+  });
+
+  app.get("/api/reviews/:productId", getProductReviews);
+
+  app.get("/api/ecom/products/:id/reviews", (req, res) => {
+    req.params.productId = req.params.id;
+    return getProductReviewsList(req, res);
   });
 
   app.get("/api/ecom/seller/:userId", async (req, res) => {
@@ -1179,23 +1299,9 @@ export async function registerRoutes(
 
   // ==================== E-COMMERCE PROTECTED ROUTES ====================
 
-  app.post("/api/ecom/reviews", requireAuth, async (req, res) => {
-    try {
-      const schema = z.object({
-        productId: z.string().min(1),
-        rating: z.number().int().min(1).max(5),
-        title: z.string().optional(),
-        comment: z.string().optional(),
-      });
-      const parsed = schema.safeParse(req.body);
-      if (!parsed.success) return res.status(400).json({ message: parsed.error.errors[0]?.message });
-      const review = await storage.createEcomReview({ ...parsed.data, userId: req.user!.id });
-      res.status(201).json(review);
-    } catch (err) {
-      console.error("Error creating review:", err);
-      res.status(500).json({ message: "Failed to create review" });
-    }
-  });
+  app.post("/api/reviews", requireAuth, reviewUploadMiddleware, createReviewWithUploads);
+
+  app.post("/api/ecom/reviews", requireAuth, createReviewFromJson);
 
   app.get("/api/ecom/cart", requireAuth, async (req, res) => {
     try {
@@ -1616,22 +1722,22 @@ export async function registerRoutes(
 
   app.get("/api/admin/ecom/stats", requireAdmin, async (req, res) => {
     try {
-      const { db: database } = await import("./db");
-      const { ecomProducts: ep, ecomOrders: eo, sellerProfiles: sp, ecomCategories: ec } = await import("@shared/schema");
-      const { count: cnt, sum: sm } = await import("drizzle-orm");
+      const { EcomProduct, EcomOrder, SellerProfile, EcomCategory } = await import("@shared/schema");
 
-      const [productCount] = await database.select({ count: cnt() }).from(ep);
-      const [orderCount] = await database.select({ count: cnt() }).from(eo);
-      const [categoryCount] = await database.select({ count: cnt() }).from(ec);
-      const [sellerCount] = await database.select({ count: cnt() }).from(sp);
-      const [revenue] = await database.select({ total: sm(eo.totalAmount) }).from(eo);
+      const productCount = await EcomProduct.countDocuments();
+      const orderCount = await EcomOrder.countDocuments();
+      const categoryCount = await EcomCategory.countDocuments();
+      const sellerCount = await SellerProfile.countDocuments();
+      
+      const orders = await EcomOrder.find().lean();
+      const revenue = orders.reduce((sum, order) => sum + (order.totalAmount || 0), 0);
 
       res.json({
-        totalProducts: productCount.count,
-        totalOrders: orderCount.count,
-        totalCategories: categoryCount.count,
-        totalSellers: sellerCount.count,
-        totalRevenue: revenue.total || "0",
+        totalProducts: productCount,
+        totalOrders: orderCount,
+        totalCategories: categoryCount,
+        totalSellers: sellerCount,
+        totalRevenue: revenue.toString(),
       });
     } catch (err) {
       console.error("Error fetching ecom stats:", err);

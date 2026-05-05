@@ -32,7 +32,8 @@ import { Switch } from "@/components/ui/switch";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
-import { CategoryAd, Category, insertCategoryAdSchema } from "@shared/schema";
+import { insertCategoryAdSchema } from "@shared/client-schemas";
+import type { CategoryAd, Category } from "@shared/schema";
 
 const categoryAdSchema = insertCategoryAdSchema.extend({
   title: z.string().min(1, "Title is required"),

@@ -11,7 +11,8 @@ import {
   Settings,
   Shield,
   MessageCircle,
-  Store
+  Store,
+  Siren,
 } from "lucide-react";
 import { Header } from "@/components/Header";
 import { BottomNav } from "@/components/BottomNav";
@@ -48,6 +49,7 @@ export default function ProfilePage() {
     { icon: Package, label: "My Orders", href: "/orders" },
     { icon: Heart, label: "Wishlist", href: "/wishlist" },
     { icon: MapPin, label: "Saved Addresses", href: "/addresses" },
+    { icon: Siren, label: "Safety & Emergency", href: "/profile/safety" },
     { icon: Settings, label: "Settings", href: "/settings" },
     { icon: MessageCircle, label: "Help & Support", href: "/support" },
   ];

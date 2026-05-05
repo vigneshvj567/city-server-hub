@@ -60,7 +60,7 @@ const services = [
 export default function HomePage() {
   return (
     <div className="min-h-screen bg-gray-50 pb-20">
-      <Header />
+      <Header variant="commerce" />
       
       <main className="px-4 py-4 max-w-lg mx-auto">
         <div className="space-y-3">

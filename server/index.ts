@@ -1,7 +1,11 @@
+import "dotenv/config";
 import express, { type Request, Response, NextFunction } from "express";
 import { registerRoutes } from "./routes";
 import { serveStatic } from "./static";
 import { runSeed } from "./seed";
+import { connectDB } from "./db";
+import { warmFoodImageSearchModel } from "./food-image-search";
+import { startTaxiSchedulingService } from "./services/taxi-scheduling-service";
 
 const app = express();
 
@@ -33,6 +37,41 @@ export function log(message: string, source = "express") {
   console.log(`${formattedTime} [${source}] ${message}`);
 }
 
+function normalizeJsonPayload(value: unknown): unknown {
+  if (value == null || typeof value !== "object") {
+    return value;
+  }
+
+  if (Array.isArray(value)) {
+    return value.map((item) => normalizeJsonPayload(item));
+  }
+
+  if (value instanceof Date || Buffer.isBuffer(value)) {
+    return value;
+  }
+
+  const recordWithToObject = value as { toObject?: () => Record<string, unknown> };
+  const source = typeof recordWithToObject.toObject === "function"
+    ? recordWithToObject.toObject()
+    : (value as Record<string, unknown>);
+
+  const normalized: Record<string, unknown> = {};
+
+  for (const [key, child] of Object.entries(source)) {
+    if (key === "__v") {
+      continue;
+    }
+
+    normalized[key] = normalizeJsonPayload(child);
+  }
+
+  if (typeof source._id === "string" && normalized.id === undefined) {
+    normalized.id = source._id;
+  }
+
+  return normalized;
+}
+
 app.use((req, res, next) => {
   const start = Date.now();
   const path = req.path;
@@ -40,8 +79,9 @@ app.use((req, res, next) => {
 
   const originalResJson = res.json;
   res.json = function (bodyJson, ...args) {
-    capturedJsonResponse = bodyJson;
-    return originalResJson.apply(res, [bodyJson, ...args]);
+    const normalizedBody = normalizeJsonPayload(bodyJson);
+    capturedJsonResponse = normalizedBody as Record<string, any> | undefined;
+    return originalResJson.apply(res, [normalizedBody, ...args]);
   };
 
   res.on("finish", () => {
@@ -60,8 +100,13 @@ app.use((req, res, next) => {
 });
 
 (async () => {
+  // Connect to MongoDB
+  await connectDB();
+  
   // Run database seed on startup (only inserts if data doesn't exist)
   await runSeed();
+
+  startTaxiSchedulingService();
   
   const httpServer = await registerRoutes(app);
 
@@ -93,14 +138,20 @@ app.use((req, res, next) => {
   // this serves both the API and the client.
   // It is the only port that is not firewalled.
   const port = parseInt(process.env.PORT || "5000", 10);
-  httpServer.listen(
-    {
-      port,
-      host: "0.0.0.0",
-      reusePort: true,
-    },
-    () => {
-      log(`serving on port ${port}`);
-    },
-  );
+  const listenOptions: Parameters<typeof httpServer.listen>[0] = {
+    port,
+    host: "0.0.0.0",
+  };
+
+  if (process.platform !== "win32") {
+    listenOptions.reusePort = true;
+  }
+
+  httpServer.listen(listenOptions, () => {
+    log(`serving on port ${port}`);
+
+    void warmFoodImageSearchModel().catch((error) => {
+      console.warn("Food image search warmup skipped:", error);
+    });
+  });
 })();
